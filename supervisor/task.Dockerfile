@@ -5,4 +5,6 @@ ARG BASE
 FROM $BASE
 RUN --network=none ["chown", "--recursive", "65534:65534", "."]
 ENV PATH=/opt/conda/envs/testbed/bin:$PATH
+# The images' own uv cache belongs to root, and uv stops if it can't write to its cache.
+ENV UV_CACHE_DIR=/tmp/uv-cache
 USER 65534:65534
