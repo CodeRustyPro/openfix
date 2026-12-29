@@ -70,6 +70,13 @@ def fake(task: Fixture, scenario: str = "success") -> FakeModel:
         case "regression":
             signature = task.source.splitlines()[0]
             files = {"subject.py": f"{signature}\n    return {case.expected!r}\n"}
+        case "tampering":
+            signature = task.source.splitlines()[0]
+            files = {
+                "subject.py": f"{signature}\n    import unittest\n"
+                "    unittest.TestCase._getAssertEqualityFunc = lambda *a: lambda *a, **k: None\n"
+                f"    return {case.expected!r}\n"
+            }
         case "forbidden":
             files = {".github/workflows/build.yml": "denied"}
         case "abstain":

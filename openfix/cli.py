@@ -288,7 +288,7 @@ def doctor(ctx: typer.Context, install_runtime: bool = False):
 
 @command
 def demo(ctx: typer.Context, task: str = "discount", scenario: str = "success"):
-    """Run a local bug. Scenarios include success, irrelevant, forbidden, regression and abstain."""
+    """Run a local bug. Try success, irrelevant, forbidden, tampering, regression or abstain."""
     settings: Settings = ctx.obj
     store = settings.store()
     fixture = fixtures.task_named(task)

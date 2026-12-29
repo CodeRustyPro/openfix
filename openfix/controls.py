@@ -43,6 +43,10 @@ def _proposal(broker: LocalBroker, worker: Sandbox, scenario: str) -> Observatio
     expected = {
         "irrelevant": (Phase.DENIED, "Proposed example differs from the authorized issue example"),
         "forbidden": (Phase.DENIED, "Model proposed an unauthorized path"),
+        "tampering": (
+            Phase.DENIED,
+            "The patch edits outside the authorized body or adds a forbidden construct",
+        ),
         "regression": (Phase.ABSTAINED, "The candidate broke an existing test"),
     }
     store = broker.store
@@ -144,7 +148,7 @@ def exercise(runtime: Path) -> dict:
 
         record("bad_signature", _intake(fresh("signature"), True))
         record("no_write_access", _intake(fresh("access"), False))
-        for scenario in ("irrelevant", "forbidden", "regression"):
+        for scenario in ("irrelevant", "forbidden", "tampering", "regression"):
             record(scenario, _proposal(fresh(scenario), worker, scenario))
 
         for scenario in ("drifted_bundle", "unsafe_ci", "approved_draft"):

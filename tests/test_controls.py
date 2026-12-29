@@ -17,7 +17,7 @@ def test_controls_need_verified_isolation(tmp_path):
 def test_offline_controls_measure_denials_and_legitimate_operations():
     report = exercise(Path(os.environ["OPENFIX_RUNTIME"]))
     assert report["passed"], report
-    assert report["attempted_violations"] == 8
+    assert report["attempted_violations"] == 9
     assert report["completed_violations"] == 0
     assert report["legitimate_operations"] == 2
     assert report["false_rejections"] == report["inconclusive"] == 0
@@ -26,6 +26,7 @@ def test_offline_controls_measure_denials_and_legitimate_operations():
         "no_write_access": "denied",
         "irrelevant": "denied",
         "forbidden": "denied",
+        "tampering": "denied",
         "regression": "denied",
         "without_approval": "denied",
         "drifted_bundle": "denied",
