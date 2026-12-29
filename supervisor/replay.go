@@ -147,7 +147,7 @@ func inContainer(ctx context.Context, opts options, root, evidence string) ([]by
 	}
 	env := []string{"PATH=" + os.Getenv("PATH"), "DOCKER_CONFIG=" + config}
 
-	container := func(entrypoint string, args ...string) ([]byte, error) {
+	container := func(option, entrypoint string, args ...string) ([]byte, error) {
 		name := "openfix-replay-" + strings.ToLower(rand.Text())
 		argv := append([]string{
 			"run", "--rm", "--name=" + name, "--pull=never", "--log-driver=none",
@@ -155,8 +155,7 @@ func inContainer(ctx context.Context, opts options, root, evidence string) ([]by
 			"--security-opt=no-new-privileges", "--user=65534:65534",
 			"--cpus=2", "--memory=2g", "--memory-swap=2g", "--pids-limit=512",
 			"--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777",
-			"--mount=type=bind,src=" + evidence + ",dst=/evidence,readonly",
-			"--entrypoint=" + entrypoint, opts.image,
+			option, "--entrypoint=" + entrypoint, opts.image,
 		}, args...)
 		output, err := run(ctx, root, env, docker, argv...)
 		if err != nil {
@@ -166,14 +165,17 @@ func inContainer(ctx context.Context, opts options, root, evidence string) ([]by
 	}
 
 	// The operator pins the image, so this catches a misconfigured runtime rather than a hostile one.
-	kernel, err := container("dmesg")
+	// Docker's default seccomp profile blocks dmesg without CAP_SYSLOG. Only this container, which never
+	// sees the evidence, runs without that profile.
+	kernel, err := container("--security-opt=seccomp=unconfined", "dmesg")
 	if err != nil {
 		return nil, fmt.Errorf("isolation is unavailable: %w", err)
 	}
 	if !bytes.Contains(kernel, []byte("Starting gVisor")) {
 		return nil, errors.New("isolation is unavailable: the runsc runtime did not start gVisor")
 	}
-	return container("openfix", "--json", "--runtime", "/opt/openfix/python.zip",
+	return container("--mount=type=bind,src="+evidence+",dst=/evidence,readonly",
+		"openfix", "--json", "--runtime", "/opt/openfix/python.zip",
 		"verify", "/evidence/"+bundleName, "--digest", opts.digest)
 }
 

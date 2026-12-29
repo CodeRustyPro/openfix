@@ -34,7 +34,7 @@ IMAGE=$(docker build --quiet --file supervisor/Dockerfile .)
 .openfix/openfix-replay -image "$IMAGE" -digest MANIFEST RUN_ID.tar.gz
 ```
 
-The container has no network, no added privileges, a read-only filesystem and an unprivileged user. It is limited to 2 CPUs, 2 GiB of memory and 512 processes. The supervisor never pulls an image and accepts only one pinned by digest. It first checks that `runsc` really starts gVisor, and stops if it does not.
+The container has no network, no added privileges, a read-only filesystem and an unprivileged user. It is limited to 2 CPUs, 2 GiB of memory and 512 processes. The supervisor never pulls an image and accepts only one pinned by digest. It first checks that `runsc` really starts gVisor, and stops if it does not. That check runs in a separate container that never sees the evidence. It is the only one that runs without Docker's system call filter, which would block it.
 
 ### Without a container
 

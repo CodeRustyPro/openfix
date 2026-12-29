@@ -81,7 +81,7 @@ func TestContainerReplayIsConfined(t *testing.T) {
 		for _, flag := range []string{
 			"--pull=never", "--runtime=runsc", "--network=none", "--read-only", "--cap-drop=ALL",
 			"--security-opt=no-new-privileges", "--user=65534:65534", "--memory=2g", "--memory-swap=2g",
-			"--cpus=2", "--pids-limit=512", ",dst=/evidence,readonly", image,
+			"--cpus=2", "--pids-limit=512", image,
 		} {
 			if !strings.Contains(call, flag) {
 				t.Errorf("missing %s in %s", flag, call)
@@ -93,6 +93,35 @@ func TestContainerReplayIsConfined(t *testing.T) {
 	}
 	if !strings.Contains(log[1], "verify /evidence/bundle.tar.gz --digest "+digest) {
 		t.Errorf("the replay does not pin the digest: %s", log[1])
+	}
+}
+
+func TestOnlyTheProbeRunsWithoutSeccomp(t *testing.T) {
+	calls := fakeDocker(t, booted, "echo '"+result()+"'")
+	if _, err := replay(t.Context(), options{bundle: bundle(t), digest: digest, image: image, timeout: time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	log := calls()
+	if len(log) != 2 {
+		t.Fatalf("expected a probe and a replay, got %q", log)
+	}
+	probe, evidence := log[0], log[1]
+	if !strings.Contains(probe, "--entrypoint=dmesg") || !strings.Contains(probe, "--security-opt=seccomp=unconfined") {
+		t.Errorf("the probe cannot read the kernel log: %s", probe)
+	}
+	if strings.Contains(probe, "evidence") || strings.Contains(probe, "--mount") {
+		t.Errorf("the probe can see the evidence: %s", probe)
+	}
+	if !strings.Contains(evidence, "--entrypoint=openfix") || !strings.Contains(evidence, ",dst=/evidence,readonly") {
+		t.Errorf("the replay has no read-only evidence: %s", evidence)
+	}
+	if strings.Count(evidence, "--runtime") != 2 || !strings.Contains(evidence, "--runtime=runsc ") {
+		t.Errorf("the evidence container does not use runsc alone: %s", evidence)
+	}
+	for _, weaker := range []string{"seccomp", "unconfined", "--privileged", "--cap-add"} {
+		if strings.Contains(evidence, weaker) {
+			t.Errorf("the evidence container has %s: %s", weaker, evidence)
+		}
 	}
 }
 
