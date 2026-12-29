@@ -51,3 +51,15 @@ CLEANUP_PLAN.md
 
 # Git
 .git/
+
+# OpenFix v1 state, local trust roots and credentials
+.openfix/
+.openfix-trust/
+.openfix-*/
+*.pem
+*.key
+*.sqlite*
+data/db/*.db
+*.tar.gz
+.ruff_cache/
+.uv-cache/
