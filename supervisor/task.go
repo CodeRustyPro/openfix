@@ -23,10 +23,11 @@ const keepAlive = "while :; do sleep 3600 & wait; done"
 var taskPattern = regexp.MustCompile(`^openfix-task-[a-z0-9]{26}$`)
 
 type taskResult struct {
-	ExitCode int     `json:"exit_code"`
-	TimedOut bool    `json:"timed_out"`
-	Output   string  `json:"output"`
-	Seconds  float64 `json:"seconds"`
+	ExitCode  int     `json:"exit_code"`
+	TimedOut  bool    `json:"timed_out"`
+	Truncated bool    `json:"truncated"`
+	Output    string  `json:"output"`
+	Seconds   float64 `json:"seconds"`
 }
 
 // task handles the start, run and stop commands. One container serves one attempt.
@@ -99,12 +100,9 @@ func (d docker) start(ctx context.Context, image string) (string, error) {
 // execute runs one command in a started container. A command that must stop is killed inside the
 // container, because killing the Docker client would leave it running.
 func (d docker) execute(ctx context.Context, name string, stdin io.Reader, timeout time.Duration, command ...string) (taskResult, error) {
-	ctx, abort := context.WithCancelCause(ctx)
-	defer abort(nil)
 	limited, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-
-	output := capture{limit: maxOutput, overflow: func() { abort(errOutput) }}
+	var output excerpt
 	args := []string{"exec"}
 	if stdin != nil {
 		args = append(args, "--interactive")
@@ -126,14 +124,15 @@ func (d docker) execute(ctx context.Context, name string, stdin io.Reader, timeo
 	if cmd.ProcessState == nil {
 		return taskResult{}, err
 	}
-	result.ExitCode, result.Output = cmd.ProcessState.ExitCode(), output.data.String()
+	result.ExitCode = cmd.ProcessState.ExitCode()
+	result.Output, result.Truncated = output.text()
 
 	if result.ExitCode < 0 || killed != nil {
 		return taskResult{}, errors.Join(errors.New("the command could not be stopped, so its container was removed"),
 			killed, d.remove(ctx, name))
 	}
-	if cause := context.Cause(ctx); cause != nil {
-		return taskResult{}, cause
+	if ctx.Err() != nil {
+		return taskResult{}, ctx.Err()
 	}
 	if result.TimedOut = stopped; !stopped && result.ExitCode != 0 {
 		// Docker reports its own failures with the same exit codes as a failing command.
@@ -142,6 +141,32 @@ func (d docker) execute(ctx context.Context, name string, stdin io.Reader, timeo
 		}
 	}
 	return result, nil
+}
+
+// excerpt keeps the start and end of long output. Test summaries come last.
+type excerpt struct {
+	head, tail []byte
+	total      int
+}
+
+func (e *excerpt) Write(p []byte) (int, error) {
+	const half = maxOutput / 2
+	e.total += len(p)
+	room := min(half-len(e.head), len(p))
+	e.head = append(e.head, p[:room]...)
+	e.tail = append(e.tail, p[room:]...)
+	if len(e.tail) > 2*half {
+		e.tail = append([]byte(nil), e.tail[len(e.tail)-half:]...)
+	}
+	return len(p), nil
+}
+
+func (e *excerpt) text() (string, bool) {
+	if e.total <= maxOutput {
+		return string(e.head) + string(e.tail), false
+	}
+	tail := e.tail[len(e.tail)-maxOutput/2:]
+	return fmt.Sprintf("%s\n[... %d bytes cut ...]\n%s", e.head, e.total-len(e.head)-len(tail), tail), true
 }
 
 // killAll ends every process in the container except its first one, including any that detached.

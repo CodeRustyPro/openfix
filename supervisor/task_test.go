@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,11 +101,31 @@ func TestCommandThatCannotBeKilledLosesItsContainer(t *testing.T) {
 	}
 }
 
-func TestTaskOutputIsBounded(t *testing.T) {
-	dead := filepath.Join(t.TempDir(), "dead")
-	client, _ := taskDocker(t, "touch '"+dead+"'", "while [ ! -e '"+dead+"' ]; do head -c 65536 /dev/zero; done; exit 137", "echo true")
-	if _, err := client.execute(t.Context(), taskName, nil, time.Minute, "pytest"); !errors.Is(err, errOutput) {
-		t.Fatal(err)
+func TestLongOutputIsCutAndTheContainerKept(t *testing.T) {
+	client, calls := taskDocker(t, "", "echo first; head -c 3000000 /dev/zero | tr '\\0' x; echo; echo last; exit 1", "echo true")
+	got, err := client.execute(t.Context(), taskName, nil, time.Minute, "pytest")
+	if err != nil || !got.Truncated || got.TimedOut || got.ExitCode != 1 {
+		t.Fatalf("got exit %d, truncated %t, %v", got.ExitCode, got.Truncated, err)
+	}
+	if !strings.HasPrefix(got.Output, "first\nx") || !strings.HasSuffix(got.Output, "x\nlast\n") ||
+		!strings.Contains(got.Output, "\n[... 1951436 bytes cut ...]\n") || len(got.Output) > maxOutput+100 {
+		t.Fatalf("kept %d bytes: %q ... %q", len(got.Output), got.Output[:20], got.Output[len(got.Output)-20:])
+	}
+	if log := strings.Join(calls(), "\n"); strings.Contains(log, "kill") || strings.Contains(log, "rm ") {
+		t.Fatalf("the command or its container was stopped: %s", log)
+	}
+}
+
+func TestOutputAtTheLimitIsWhole(t *testing.T) {
+	for _, size := range []int{0, 1, maxOutput/2 + 1, maxOutput, maxOutput + 1, 5 * maxOutput} {
+		var got excerpt
+		for left := size; left > 0; left -= 7000 {
+			got.Write(bytes.Repeat([]byte("x"), min(left, 7000)))
+		}
+		text, cut := got.text()
+		if cut != (size > maxOutput) || strings.Count(text, "x") != min(size, maxOutput) {
+			t.Errorf("%d bytes: cut %t, kept %d", size, cut, strings.Count(text, "x"))
+		}
 	}
 }
 

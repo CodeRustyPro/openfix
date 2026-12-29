@@ -14,6 +14,7 @@ class Completed:
     timed_out: bool
     output: str
     seconds: float
+    truncated: bool = False
 
 
 class Container:
@@ -40,7 +41,10 @@ class Container:
         self._call("stop", self.name)
 
     def run(self, *command: str, stdin: str = "", timeout: int = 600) -> Completed:
-        """A failing or timed-out command is a result. Refused means there is no result."""
+        """A failing or timed-out command is a result. Refused means there is no result.
+
+        Long output keeps its start and end, and sets `truncated`.
+        """
         options = ["-timeout", f"{timeout}s", *(["-stdin"] if stdin else [])]
         return Completed(
             **json.loads(self._call("run", *options, self.name, *command, stdin=stdin))
