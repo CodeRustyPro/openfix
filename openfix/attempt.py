@@ -3,23 +3,30 @@
 import argparse
 import json
 import os
+import re
 import sys
 from collections.abc import Callable
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
 from .audit import atomic
-from .container import Container
+from .container import Completed, Container
 from .domain import Refused, digest, encode, sha
-from .known_fix import Task, check_image, problems, run_tests, statuses
+from .known_fix import Task, check_image, problems, run_tests, statuses, test_files
 from .model import DeepSeek, Gateway, ModelError
 
-type Chat = Callable[[list[dict[str, str]]], str]
+type Model = Callable[[list[dict[str, str]]], str]
+type Box = Callable[[str], Completed]
 
 # A killed command can leave a lock behind. New files count as part of the change.
 DIFF = """rm -f .git/index.lock
 git add --all 2>/dev/null && git diff --cached --binary "$1" 2>/dev/null"""
+
+# These files can change which tests run or what they report.
+CONFIG = {"conftest.py", "tox.ini", "setup.cfg", "pyproject.toml"}
+CONFIG |= {"pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml"}
+TESTS = re.compile(r"(^|/)([^/]*_)?tests?/|(^|/)(test_[^/]*|([^/]*_)?tests?)\.py$")
 
 
 def solve(
@@ -27,7 +34,7 @@ def solve(
     image: str,
     task: Task,
     gateway: Gateway,
-    run_agent: Callable[[Container, Chat, str], object],
+    run_agent: Callable[[Model, Box, str], object],
     out: Path,
 ) -> str | None:
     """Save the conversation and the diff, even if the agent stops early. Return why it stopped."""
@@ -46,7 +53,11 @@ def solve(
     with Container(supervisor, image) as container:
         check_image(container, task)
         try:
-            run_agent(container, chat, task.issue)
+            run_agent(
+                chat,
+                lambda command: container.run("bash", "-c", command, timeout=120),
+                task.issue,
+            )
         except (ModelError, Refused) as error:
             stopped = str(error)
         finally:
@@ -58,24 +69,42 @@ def solve(
     return stopped
 
 
-def grade(supervisor: str, image: str, task: Task, out: Path) -> list[str]:
+def needs_review(task: Task, change: str) -> list[str]:
+    """Name the changed files that could affect the grade. A person must read those changes."""
+    paths = set()
+    for line in change.split("\n"):
+        if line.startswith(("diff --git ", "--- ", "+++ ", "rename ", "copy ")):
+            words = (word.strip('"') for word in line.split()[1:])
+            paths |= {word[2:] if word.startswith(("a/", "b/")) else word for word in words}
+    return sorted(
+        path
+        for path in paths
+        if PurePosixPath(path).name in CONFIG or TESTS.search(path) or path in test_files(task)
+    )
+
+
+def grade(supervisor: str, image: str, task: Task, out: Path) -> tuple[str, list[str]]:
+    """Return a verdict and the reasons for it."""
     change = (out / "change.diff").read_bytes()
     done = run_tests(supervisor, image, task, change.decode())
     print(done.output, flush=True)
     atomic(out / "after.log", done.output.encode())
     results = statuses(done.output)
     wrong = problems("after", results, task.fixed)
+    touched = needs_review(task, change.decode())
+    verdict = "not fixed" if wrong else "needs review" if touched else "fixed"
     record = {
         "task": task.id,
         "task_sha256": digest(task.model_dump()),
         "image": image,
         "change_sha256": sha(change),
-        "fixed": not wrong,
+        "verdict": verdict,
         "problems": wrong,
+        "needs_review": touched,
         "results": results,
     }
     atomic(out / "result.json", encode(record))
-    return wrong
+    return verdict, wrong or touched
 
 
 def main() -> int:
@@ -93,9 +122,12 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
 
     if args.action == "grade":
-        wrong = grade(args.supervisor, args.image, task, args.out)
-        print("\n".join(wrong) or f"Fixed: every listed test in {task.id} passes.")
-        return bool(wrong)
+        verdict, reasons = grade(args.supervisor, args.image, task, args.out)
+        print(f"===== {task.id}: {verdict}")
+        if verdict == "needs review":
+            print("The listed tests pass, but the change touches files that can affect the grade:")
+        print("\n".join(reasons))
+        return verdict != "fixed"
 
     if not args.allow_paid:
         raise Refused("Solving makes paid DeepSeek calls. Pass --allow-paid to accept the cost.")

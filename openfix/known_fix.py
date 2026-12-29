@@ -1,6 +1,7 @@
 """Run a real task's tests before and after its known fix, each in its own container."""
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -9,6 +10,8 @@ from .container import Completed, Container
 from .domain import Record, Refused, digest, encode
 
 STATUSES = {"PASSED", "FAILED", "ERROR", "SKIPPED", "XFAIL", "XPASS"}
+FAILURES = {"failure": "FAILED", "error": "ERROR", "skipped": "SKIPPED"}
+CASE = re.compile(r"<testcase\b([^>]*)>(.*?)(?=<testcase\b|</testsuite>|\Z)", re.DOTALL)
 
 
 class Task(Record):
@@ -29,8 +32,17 @@ class Task(Record):
         return dict.fromkeys(self.fail_to_pass + self.pass_to_pass, "PASSED")
 
 
+def _case(attributes: str, body: str) -> tuple[str, str]:
+    # The benchmark names tests by these two attributes, without decoding XML escapes.
+    named = dict(re.findall(r'(\w+)="([^"]*)"', attributes))
+    found = [s for tag, s in FAILURES.items() if f"<{tag}" in body]
+    return f"{named.get('classname', '')} {named.get('name', '')}".strip(), (found or ["PASSED"])[0]
+
+
 def statuses(output: str) -> dict[str, str]:
-    """Read the summary that `pytest -rA` prints last."""
+    """Read JUnit XML if the command printed it, or else the summary `pytest -rA` prints last."""
+    if cases := CASE.findall(output):
+        return dict(_case(attributes, body) for attributes, body in cases)
     _, header, summary = output.rpartition("short test summary info")
     found = {}
     for line in summary.splitlines() if header else []:
@@ -68,15 +80,18 @@ def apply(container: Container, patch: str, *options: str) -> None:
         raise Refused(f"A patch does not apply: {applied.output.strip()}")
 
 
-def run_tests(supervisor: str, image: str, task: Task, fix: str = "") -> Completed:
-    """Run the task's tests in a fresh container. The task's test files win over the fix's."""
-    tests = {
+def test_files(task: Task) -> set[str]:
+    return {
         line[6:] for line in task.test_patch.splitlines() if line.startswith(("--- a/", "+++ b/"))
     }
+
+
+def run_tests(supervisor: str, image: str, task: Task, fix: str = "") -> Completed:
+    """Run the task's tests in a fresh container. The task's test files win over the fix's."""
     with Container(supervisor, image) as container:
         check_image(container, task)
         if fix:
-            apply(container, fix, *(f"--exclude={path}" for path in sorted(tests)))
+            apply(container, fix, *(f"--exclude={path}" for path in sorted(test_files(task))))
         apply(container, task.test_patch)
         done = container.run(*task.test_command)
         if done.timed_out:
@@ -101,8 +116,12 @@ def main() -> int:
         results[when] = statuses(done.output)
         print(f"===== {when} the known fix: exit {done.exit_code}, {done.seconds:.1f}s")
         print(done.output, flush=True)
-    broken = task.fixed | dict.fromkeys(task.fail_to_pass, "FAILED")
-    wrong = problems("before", results["before"], broken)
+    wrong = problems("before", results["before"], dict.fromkeys(task.pass_to_pass, "PASSED"))
+    wrong += [
+        f"before the fix, {test} should not pass"
+        for test in task.fail_to_pass
+        if results["before"].get(test) == "PASSED"
+    ]
     wrong += problems("after", results["after"], task.fixed)
     record = {
         "task": task.id,

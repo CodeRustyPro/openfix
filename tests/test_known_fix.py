@@ -41,6 +41,24 @@ def test_only_the_final_summary_counts():
     assert statuses("PASSED tests/t.py::test_new\nKilled") == {}
 
 
+def test_junit_results_are_read_like_the_benchmark_reads_them():
+    output = """tests/t.py::test_new FAILED
+<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" tests="5">
+<testcase classname="tests.t" name="test_old[a &lt; b]" time="0.1" />
+<testcase classname="tests.t.Case" name="test_new" time="0.1"><failure message="x">no</failure>
+</testcase><testcase classname="" name="tests.broken"><error message="y">import</error></testcase>
+<testcase classname="tests.t" name="test_later"><skipped message="z"></skipped></testcase>
+<testcase classname="tests.t" name="test_noisy"><system-out>&lt;failure</system-out></testcase>
+</testsuite></testsuites>"""
+    assert statuses(output) == {
+        "tests.t test_old[a &lt; b]": "PASSED",
+        "tests.t.Case test_new": "FAILED",
+        "tests.broken": "ERROR",
+        "tests.t test_later": "SKIPPED",
+        "tests.t test_noisy": "PASSED",
+    }
+
+
 def test_every_listed_test_must_behave_as_expected():
     expected = {"new": "PASSED", "old": "PASSED"}
     assert problems("after", expected | {"unlisted": "FAILED"}, expected) == []
@@ -60,16 +78,20 @@ def container():
 
 def test_normal_user_can_edit_and_edits_last_for_one_attempt(container):
     assert container.run("id", "-u").output == "65534\n"
-    write = "echo changed > /testbed/README.md && echo new > /testbed/param/new.py"
-    assert container.run("sh", "-c", write).exit_code == 0
-    assert container.run("cat", "README.md", "param/new.py").output == "changed\nnew\n"
-    assert "README.md" in container.run("git", "status", "--short").output
+    before = container.run("git", "status", "--short").output
+    tracked = container.run("sh", "-c", "git ls-files '*.py' | head -1").output.strip()
+    assert (
+        container.run("sh", "-c", 'echo changed > "$0"; echo new > new-file', tracked).output == ""
+    )
+    assert container.run("cat", tracked, "new-file").output == "changed\nnew\n"
+    after = container.run("git", "status", "--short").output
+    assert tracked in after and "new-file" in after
     with Container(SUPERVISOR, IMAGE) as another:
-        assert another.run("git", "status", "--short").output == ""
+        assert another.run("git", "status", "--short").output == before
 
 
 def test_image_never_holds_later_commits(container):
-    task = Task.model_validate_json(TASKS[0].read_bytes())
+    task = Task.model_validate_json(Path(os.environ["TASK"]).read_bytes())
     check_image(container, task)
     later = "git -c user.name=a -c user.email=a@b commit-tree -p HEAD -m later HEAD^{tree}"
     assert container.run("sh", "-c", later).exit_code == 0
@@ -96,6 +118,5 @@ def test_timeout_kills_everything_the_command_started(container):
 
 
 def test_container_has_no_network(container):
-    connect = "import socket; socket.create_connection(('1.1.1.1', 443), timeout=5)"
-    done = container.run("python", "-c", connect)
-    assert done.exit_code == 1 and "OSError" in done.output
+    done = container.run("timeout", "5", "bash", "-c", "echo > /dev/tcp/1.1.1.1/443")
+    assert done.exit_code == 1 and "unreachable" in done.output

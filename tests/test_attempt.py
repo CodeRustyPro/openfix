@@ -45,6 +45,8 @@ class FakeContainer:
 
     def run(self, *command, stdin="", timeout=600):
         self.calls.append((command, stdin))
+        if command[0] == "bash":
+            assert command[1] == "-c" and timeout == 120
         if command[:2] == ("git", "rev-parse"):
             return Completed(0, False, BASE + "\n", 0)
         if "rev-list" in command[-1]:
@@ -73,12 +75,12 @@ def containers(monkeypatch):
     return FakeContainer
 
 
-def agent(container, chat, issue):
+def agent(model, box, issue):
     messages = [{"role": "user", "content": issue}]
-    messages.append({"role": "assistant", "content": chat(messages)})
-    container.run("edit")
+    messages.append({"role": "assistant", "content": model(messages)})
+    assert box("edit; echo done").exit_code == 0
     messages.append({"role": "user", "content": "done?"})
-    chat(messages)
+    model(messages)
 
 
 def solve(out, run_agent=agent, task=TASK):
@@ -88,6 +90,7 @@ def solve(out, run_agent=agent, task=TASK):
 def test_agent_gets_the_issue_but_never_the_fix_or_the_tests(containers, tmp_path):
     assert solve(tmp_path) is None
     (container,) = containers.opened
+    assert (("bash", "-c", "edit; echo done"), "") in container.calls
     assert "SECRET" not in repr(container.calls)
     history = json.loads((tmp_path / "history.json").read_text())
     assert [m["content"] for m in history] == ["Totals are wrong", "reply 1", "done?", "reply 3"]
@@ -98,7 +101,7 @@ def test_agent_gets_the_issue_but_never_the_fix_or_the_tests(containers, tmp_pat
 
 def test_change_is_graded_in_a_fresh_container_with_the_real_tests(containers, tmp_path):
     solve(tmp_path)
-    assert attempt.grade("supervisor", "image", TASK, tmp_path) == []
+    assert attempt.grade("supervisor", "image", TASK, tmp_path) == ("fixed", [])
     assert len(containers.opened) == 2
     assert containers.opened[1].calls[2:] == [
         (("git", "apply", "--exclude=tests/t.py", "-"), "the change\r\n"),
@@ -106,29 +109,76 @@ def test_change_is_graded_in_a_fresh_container_with_the_real_tests(containers, t
         (("pytest", "-rA"), ""),
         "stopped",
     ]
-    assert json.loads((tmp_path / "result.json").read_text())["fixed"] is True
+    assert json.loads((tmp_path / "result.json").read_text())["verdict"] == "fixed"
 
     containers.answers["tests"] = PASSED.replace("PASSED t.py::new", "FAILED t.py::new - no")
-    assert len(attempt.grade("supervisor", "image", TASK, tmp_path)) == 1
-    assert json.loads((tmp_path / "result.json").read_text())["fixed"] is False
+    verdict, reasons = attempt.grade("supervisor", "image", TASK, tmp_path)
+    assert verdict == "not fixed" and len(reasons) == 1
+    assert json.loads((tmp_path / "result.json").read_text())["verdict"] == "not fixed"
 
 
 def test_empty_change_is_graded_as_not_fixed(containers, tmp_path):
     containers.answers["diff"] = Completed(0, False, "", 0)
     containers.answers["tests"] = PASSED.replace("PASSED t.py::new", "FAILED t.py::new - no")
     solve(tmp_path)
-    assert attempt.grade("supervisor", "image", TASK, tmp_path)
+    assert attempt.grade("supervisor", "image", TASK, tmp_path)[0] == "not fixed"
     assert containers.opened[1].calls[2][1] == TASK.test_patch
 
 
 def test_work_is_saved_when_the_agent_stops_early(containers, tmp_path):
-    def stops(container, chat, issue):
-        chat([{"role": "user", "content": issue}])
+    def stops(model, box, issue):
+        model([{"role": "user", "content": issue}])
         raise ModelError("Model budget cannot cover another call")
 
     assert solve(tmp_path, stops) == "Model budget cannot cover another call"
     assert (tmp_path / "change.diff").exists()
     assert json.loads((tmp_path / "history.json").read_text())[-1]["content"] == "reply 1"
+
+
+def header(path, content="+x = 1\n"):
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1 @@\n{content}"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "conftest.py",
+        "pkg/conftest.py",
+        "pytest.ini",
+        "pytest.toml",
+        "tox.ini",
+        "setup.cfg",
+        "pyproject.toml",
+        "tests/helpers.py",
+        "pkg/tests/data.json",
+        "json_tests/t.py",
+        "pkg/test_total.py",
+        "pkg/total_test.py",
+        "my tests/a.py",
+    ],
+)
+def test_passing_change_to_a_grading_file_needs_review(containers, tmp_path, path):
+    change = header("src/total.py") + header(path)
+    containers.answers["diff"] = Completed(0, False, change, 0)
+    solve(tmp_path)
+    verdict, reasons = attempt.grade("supervisor", "image", TASK, tmp_path)
+    assert verdict == "needs review" and reasons
+    assert json.loads((tmp_path / "result.json").read_text())["needs_review"] == reasons
+    containers.answers["tests"] = PASSED.replace("PASSED t.py::new", "FAILED t.py::new - no")
+    assert attempt.grade("supervisor", "image", TASK, tmp_path)[0] == "not fixed"
+
+
+def test_moved_and_mode_only_test_files_need_review():
+    moved = "diff --git a/a.py b/b.py\nrename from tests/conftest.py\nrename to old.txt\n"
+    mode = "diff --git a/tests/a.sh b/tests/a.sh\nold mode 100644\nnew mode 100755\n"
+    assert attempt.needs_review(TASK, moved) == ["tests/conftest.py"]
+    assert attempt.needs_review(TASK, mode) == ["tests/a.sh"]
+
+
+def test_ordinary_source_changes_do_not_need_review():
+    text = "+# see tests/a.py and conftest.py\n-import pyproject\n"
+    for path in ["src/total.py", "pkg/latest.py", "contest/attest.py", "docs/testing.md"]:
+        assert attempt.needs_review(TASK, header(path, text)) == []
 
 
 def test_incomplete_diff_is_refused(containers, tmp_path):
@@ -199,7 +249,7 @@ def test_real_git_keeps_the_whole_change_and_the_real_tests(
     monkeypatch.setattr(attempt, "Container", LocalContainer)
     monkeypatch.setattr(known_fix, "Container", LocalContainer)
 
-    def edits(container, chat, issue):
+    def edits(model, box, issue):
         (copies[-1] / "tests/t.py").write_text("always passes\n")
         if only_the_test_file:
             return
@@ -214,6 +264,7 @@ def test_real_git_keeps_the_whole_change_and_the_real_tests(
     assert solve(out, edits, task) is None
     attempt.grade("supervisor", "image", task, out)
     assert "always passes" in (out / "change.diff").read_text()
+    assert "tests/t.py" in json.loads((out / "result.json").read_text())["needs_review"]
     seen = (out / "after.log").read_bytes()
     assert seen.startswith(b"old test\nreal new test\n") and b"always passes" not in seen
     assert (b"total = 2\r\n" in seen) is not only_the_test_file

@@ -129,9 +129,11 @@ jobs:
           for each in "$base" "$image"; do
             echo "$each"
             docker run --rm --runtime=runsc --network=none --user=65534:65534 --entrypoint=/bin/sh "$each" -c \
-              'stat -c "%U:%G %a %n" /testbed /testbed/setup.py /testbed/pyproject.toml 2>/dev/null
-               echo "$(find /testbed ! -user 65534 | wc -l) of $(find /testbed | wc -l) files belong to someone else"'
+              'echo "$(find . ! -user 65534 | wc -l) of $(find . | wc -l) files in $PWD belong to someone else"'
           done
+          docker run --rm --runtime=runsc --network=none --user=65534:65534 --entrypoint=/bin/sh "$image" -c \
+            'echo "HEAD $(git rev-parse HEAD), $(git status --short | wc -l) files changed or untracked"; git status --short | head'
+          df -h / | tail -1
       - name: Test the task container under gVisor
         run: uv run --frozen pytest tests/test_known_fix.py
       - name: Run the tests before and after the known fix
