@@ -269,3 +269,65 @@ def test_interrupted_request_keeps_full_hold(tmp_path):
 def test_invalid_budgets_are_rejected(tmp_path, value):
     with pytest.raises(ModelError):
         Gateway(FakeModel(CASE, [FIX]), tmp_path / "db", "a", Decimal(value))
+
+
+CHAT = [{"role": "system", "content": "Fix it"}, {"role": "user", "content": "ls"}]
+CHAT_HOLD = Decimal("0.3244032")
+
+
+def test_chat_returns_plain_text_and_uses_the_ledger(tmp_path):
+    db = tmp_path / "db"
+
+    def handle(request):
+        body = json.loads(request.content)
+        assert body["messages"] == CHAT and body["max_tokens"] == 8192
+        assert "response_format" not in body and "tools" not in body
+        assert request.extensions["timeout"]["read"] == 300
+        assert Decimal(usage_for(db, "a")[-1]["cost_usd"]) == CHAT_HOLD
+        reply = response_json("Look first.\n```bash\ngit status\n```")
+        reply["usage"] |= {"completion_tokens": 8192, "total_tokens": 8292}
+        return httpx.Response(200, json=reply)
+
+    gw = Gateway(model(handle), db, "a", CHAT_HOLD)
+    assert gw.chat(CHAT) == "Look first.\n```bash\ngit status\n```"
+    with pytest.raises(BudgetExceeded):
+        gw.chat(CHAT)
+    assert [(x["phase"], x["status"]) for x in gw.usage()] == [
+        ("chat", "ok"),
+        ("chat", "budget_exceeded"),
+    ]
+    assert Decimal(gw.usage()[0]["cost_usd"]) == Decimal("0.00983982")
+    assert "Fix it" not in json.dumps(gw.usage())
+
+
+@pytest.mark.parametrize("failure", ["length", "blank"])
+def test_chat_refuses_an_unusable_reply_but_pays_for_it(tmp_path, failure):
+    payload = response_json("  " if failure == "blank" else "```bash\nrm -rf buil")
+    if failure == "length":
+        payload["choices"][0]["finish_reason"] = "length"
+    gw = Gateway(
+        model(lambda _: httpx.Response(200, json=payload)), tmp_path / "db", "a", CHAT_HOLD
+    )
+    with pytest.raises(ModelError):
+        gw.chat(CHAT)
+    assert gw.usage()[0]["status"] == "invalid"
+    assert Decimal(gw.usage()[0]["cost_usd"]) == PRICE
+
+
+def test_failed_chat_keeps_its_reservation(tmp_path):
+    gw = Gateway(model(lambda _: httpx.Response(503)), tmp_path / "db", "a", CHAT_HOLD)
+    with pytest.raises(ModelError):
+        gw.chat(CHAT)
+    assert gw.usage()[0]["status"] == "uncertain"
+    assert Decimal(gw.usage()[0]["cost_usd"]) == CHAT_HOLD
+    with pytest.raises(ModelError, match="cannot chat"):
+        Gateway(FakeModel(CASE, [FIX]), tmp_path / "db", "b", Decimal(0)).chat(CHAT)
+
+
+def test_proposals_keep_their_smaller_output_limit(tmp_path):
+    payload = response_json()
+    payload["usage"] |= {"completion_tokens": 4097, "total_tokens": 4197}
+    gw = Gateway(model(lambda _: httpx.Response(200, json=payload)), tmp_path / "db", "a", HOLD)
+    with pytest.raises(ModelError):
+        gw.reproduce(VIEW)
+    assert gw.usage()[0]["status"] == "uncertain"

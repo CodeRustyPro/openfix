@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -105,14 +106,14 @@ class FakeModel:
 
 # Peak nanodollars per token, https://api-docs.deepseek.com/quick_start/pricing/ (2026-12-28).
 _MISS, _HIT, _OUTPUT = 300, 6, 1200
-_CONTEXT, _LIMIT = 1_048_576, 4096
+_CONTEXT, _LIMIT, _CHAT_LIMIT = 1_048_576, 4096, 8192
 
 
 class _Tokens(BaseModel, strict=True):
     prompt_tokens: int = Field(gt=0, le=_CONTEXT)
     prompt_cache_hit_tokens: int = Field(ge=0)
     prompt_cache_miss_tokens: int = Field(ge=0)
-    completion_tokens: int = Field(ge=0, le=_LIMIT)
+    completion_tokens: int = Field(ge=0)
     total_tokens: int
 
 
@@ -121,11 +122,13 @@ class _Bill(BaseModel, strict=True):
     system_fingerprint: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9._-]{1,128}$")
     usage: _Tokens
 
-    def receipt(self) -> Usage:
+    def receipt(self, quote: Quote) -> Usage:
         tokens = self.usage
         hits, misses = tokens.prompt_cache_hit_tokens, tokens.prompt_cache_miss_tokens
-        if hits + misses != tokens.prompt_tokens or tokens.total_tokens != (
-            tokens.prompt_tokens + tokens.completion_tokens
+        if (
+            hits + misses != tokens.prompt_tokens
+            or tokens.total_tokens != tokens.prompt_tokens + tokens.completion_tokens
+            or tokens.completion_tokens > quote.max_output_tokens
         ):
             raise ValueError("Inconsistent provider usage")
         cost = hits * _HIT + misses * _MISS + tokens.completion_tokens * _OUTPUT
@@ -155,10 +158,13 @@ def _content(choices: object) -> str | None:
     return None
 
 
+def _quote(limit: int) -> Quote:
+    return Quote("deepseek", "deepseek-flash", _CONTEXT, limit, _CONTEXT * _MISS + limit * _OUTPUT)
+
+
 class DeepSeek:
-    quote = Quote(
-        "deepseek", "deepseek-flash", _CONTEXT, _LIMIT, _CONTEXT * _MISS + _LIMIT * _OUTPUT
-    )
+    quote = _quote(_LIMIT)
+    chat_quote = _quote(_CHAT_LIMIT)
 
     def __init__(self, api_key: str, *, transport: httpx.BaseTransport | None = None):
         if not api_key or not re.fullmatch(r"[!-~]+", api_key):
@@ -167,13 +173,22 @@ class DeepSeek:
         self._transport = transport
 
     def complete(self, phase: Phase, messages: list[dict[str, str]]) -> Reply:
+        return self._send(messages, self.quote, 30, response_format={"type": "json_object"})
+
+    def chat(self, messages: list[dict[str, str]]) -> Reply:
+        # A long answer can take minutes to start arriving. Giving up early would still be billed.
+        return self._send(messages, self.chat_quote, 300)
+
+    def _send(
+        self, messages: list[dict[str, str]], quote: Quote, wait: int, **options: object
+    ) -> Reply:
         payload = {
-            "model": self.quote.model,
+            "model": quote.model,
             "messages": messages,
-            "max_tokens": self.quote.max_output_tokens,
-            "response_format": {"type": "json_object"},
+            "max_tokens": quote.max_output_tokens,
             "thinking": {"type": "disabled"},
             "temperature": 0,
+            **options,
         }
         headers = {
             "Authorization": f"Bearer {self._key.get_secret_value()}",
@@ -181,7 +196,10 @@ class DeepSeek:
         }
         with (
             httpx.Client(
-                transport=self._transport, trust_env=False, follow_redirects=False, timeout=30
+                transport=self._transport,
+                trust_env=False,
+                follow_redirects=False,
+                timeout=httpx.Timeout(30, read=wait),
             ) as client,
             client.stream(
                 "POST", "https://api.deepseek.com/chat/completions", headers=headers, json=payload
@@ -194,7 +212,7 @@ class DeepSeek:
                 if len(data) > 512 * 1024:
                     raise ValueError("Oversized response")
         obj = _json(bytes(data))
-        return Reply(_content(obj.get("choices")), _Bill.model_validate(obj).receipt())
+        return Reply(_content(obj.get("choices")), _Bill.model_validate(obj).receipt(quote))
 
 
 class Gateway:
@@ -216,8 +234,28 @@ class Gateway:
     def repair(self, view: dict) -> Repair:
         return self._ask("repair", view, Repair)
 
+    def chat(self, messages: list[dict[str, str]]) -> str:
+        """Return the reply as text. An empty reply, or one cut off at the limit, is an error."""
+        provider = self._provider
+        if not isinstance(provider, DeepSeek):
+            raise ModelError("This provider cannot chat")
+        call_id, reply = self._call("chat", provider.chat_quote, lambda: provider.chat(messages))
+        text = reply.content or ""
+        self._ledger.finish(call_id, "ok" if text.strip() else "invalid", reply.usage)
+        if not text.strip():
+            raise ModelError("The model reply was empty or incomplete")
+        return text
+
     def usage(self) -> list[dict]:
         return usage_for(self._ledger.db, self._ledger.run_id)
+
+    def _call(self, phase: str, quote: Quote, send: Callable[[], Reply]) -> tuple[int, Reply]:
+        call_id = self._ledger.reserve(phase, quote)
+        try:
+            return call_id, send()
+        except (httpx.HTTPError, ValueError, TypeError, RecursionError, OSError):
+            self._ledger.finish(call_id, "uncertain", None)
+            raise ModelError("Model call failed or usage was unverifiable") from None
 
     def _ask[T: _Proposal](self, phase: Phase, view: dict, schema: type[T]) -> T:
         try:
@@ -228,12 +266,9 @@ class Gateway:
             {"role": "system", "content": _INSTRUCTIONS + _TASKS[phase]},
             {"role": "user", "content": content},
         ]
-        call_id = self._ledger.reserve(phase, self._provider.quote)
-        try:
-            reply = self._provider.complete(phase, messages)
-        except (httpx.HTTPError, ValueError, TypeError, RecursionError, OSError):
-            self._ledger.finish(call_id, "uncertain", None)
-            raise ModelError("Model call failed or usage was unverifiable") from None
+        call_id, reply = self._call(
+            phase, self._provider.quote, lambda: self._provider.complete(phase, messages)
+        )
         status = "invalid"
         try:
             obj = _json(reply.content or "")
