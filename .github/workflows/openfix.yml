@@ -1,148 +1,75 @@
-name: OpenFix AI Issue Solver
+name: OpenFix checks
 
 on:
-  # Manual trigger with inputs
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
-    inputs:
-      repo_url:
-        description: 'Repository URL to analyze'
-        required: true
-        default: 'https://github.com/owner/repo'
-      issue_number:
-        description: 'Specific issue number (optional)'
-        required: false
-      create_pr:
-        description: 'Create Pull Request if patch generated'
-        required: false
-        default: 'false'
-        type: choice
-        options:
-          - 'true'
-          - 'false'
-  
-  # Trigger on labeled issues (optional)
-  issues:
-    types: [labeled]
-  
-  # Trigger on schedule (optional - nightly discovery)
-  schedule:
-    - cron: '0 2 * * *'  # 2 AM UTC daily
+
+permissions:
+  contents: read
+
+env:
+  OPENFIX_RUNTIME: ${{ github.workspace }}/.openfix/python.zip
+  OPENFIX_REPLAY: ${{ github.workspace }}/.openfix/openfix-replay
 
 jobs:
-  openfix-automation:
-    runs-on: ubuntu-latest
-    
-    permissions:
-      issues: write
-      pull-requests: write
-      contents: write
-    
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - name: Checkout OpenFix
-        uses: actions/checkout@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: ${{ github.repository_owner }}/openfix
-          path: openfix
-      
-      - name: Set up Python
-        uses: actions/setup-python@v4
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          python-version: '3.10'
-      
-      - name: Install dependencies
-        run: |
-          cd openfix
-          pip install -r requirements.txt
-      
-      - name: Configure credentials
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          cd openfix
-          echo "GEMINI_API_KEY=${GEMINI_API_KEY}" >> .env
-          echo "GITHUB_TOKEN=${GITHUB_TOKEN}" >> .env
-      
-      - name: Run Issue Discovery
-        if: github.event_name == 'schedule' || github.event_name == 'issues'
-        run: |
-          cd openfix
-          REPO_URL="${{ github.event.inputs.repo_url || github.repository }}"
-          python agents/discovery/discover_issues.py "https://github.com/${REPO_URL}" --limit 5
-      
-      - name: Run Automation Pipeline
-        id: openfix
-        run: |
-          cd openfix
-          REPO_URL="${{ github.event.inputs.repo_url || github.repository }}"
-          CREATE_PR="${{ github.event.inputs.create_pr || 'false' }}"
-          
-          CMD="python scripts/automate_full_pipeline.py --repo-url https://github.com/${REPO_URL}"
-          
-          if [ "$CREATE_PR" = "true" ]; then
-            CMD="$CMD --create-pr"
-          fi
-          
-          if [ -n "${{ github.event.inputs.issue_number }}" ]; then
-            # Run on specific issue
-            python scripts/run_e2e.py --repo "https://github.com/${REPO_URL}" --issue ${{ github.event.inputs.issue_number }}
-          else
-            # Run full automation
-            $CMD
-          fi
-      
-      - name: Upload Artifacts
-        if: always()
-        uses: actions/upload-artifact@v3
+          python-version: "3.12"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          name: openfix-results
-          path: |
-            openfix/artifacts/
-            openfix/data/patches/
-            openfix/data/runs/
-          retention-days: 30
-      
-      - name: Read Confidence Report
-        if: success()
-        id: report
-        run: |
-          cd openfix
-          if [ -f artifacts/final_report.json ]; then
-            CONFIDENCE=$(jq -r '.confidence.confidence_score' artifacts/final_report.json)
-            RISK=$(jq -r '.confidence.risk_rating' artifacts/final_report.json)
-            RECOMMENDATION=$(jq -r '.summary.recommendation' artifacts/final_report.json)
-            echo "confidence=${CONFIDENCE}" >> $GITHUB_OUTPUT
-            echo "risk=${RISK}" >> $GITHUB_OUTPUT
-            echo "recommendation=${RECOMMENDATION}" >> $GITHUB_OUTPUT
-          fi
-      
-      - name: Comment on PR with Confidence Assessment
-        if: github.event_name == 'pull_request' && success()
-        uses: actions/github-script@v6
+          go-version: "1.27.5"
+          cache: false
+      - run: python -m pip install uv==0.8.23
+      - run: uv sync --locked
+      - run: uv run --frozen ruff check openfix tests
+      - run: uv run --frozen ruff format --check openfix tests
+      - run: uv run --frozen pyright openfix
+      - run: test -z "$(gofmt -l supervisor)"
+      - run: go -C supervisor vet ./...
+      - run: go -C supervisor test -race ./...
+      - run: uv run --frozen openfix doctor --install-runtime
+      - run: go -C supervisor build -o "$OPENFIX_REPLAY" .
+      - run: uv run --frozen pytest
+      - run: uv build --no-sources
+
+  gvisor:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          script: |
-            const confidence = '${{ steps.report.outputs.confidence }}';
-            const risk = '${{ steps.report.outputs.risk }}';
-            const recommendation = '${{ steps.report.outputs.recommendation }}';
-            
-            const comment = `## 🤖 OpenFix Confidence Assessment
-            
-            - **Confidence Score**: ${confidence}/100
-            - **Risk Rating**: ${risk}
-            
-            **Recommendation**: ${recommendation}
-            
-            *This assessment was generated by [OpenFix AI](https://github.com/${context.repo.owner}/openfix)*`;
-            
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: comment
-            });
-      
-      - name: Notify on Failure
-        if: failure()
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: Install gVisor
         run: |
-          echo "::error::OpenFix automation failed. Check logs for details."
+          curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
+          sudo apt-get update
+          sudo apt-get install --yes runsc
+          sudo runsc install
+          sudo systemctl restart docker
+      - run: python -m pip install uv==0.8.23
+      - run: uv sync --locked
+      - run: uv run --frozen openfix doctor --install-runtime
+      - run: go -C supervisor build -o "$OPENFIX_REPLAY" .
+      - name: Replay a signed bundle under gVisor
+        run: |
+          OPENFIX_REPLAY_IMAGE="$(docker build --quiet --file supervisor/Dockerfile .)"
+          export OPENFIX_REPLAY_IMAGE
+          uv run --frozen pytest tests/test_supervisor.py
