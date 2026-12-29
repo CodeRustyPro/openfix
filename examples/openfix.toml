@@ -1,0 +1,24 @@
+# Copy to openfix.toml, then replace every value. docs/pilot.md explains where to find them.
+# Runs queued under different values are refused.
+
+allow_model_upload = false # Let `openfix solve --allow-paid` send the listed sources to DeepSeek.
+allow_draft = false        # Let `openfix publish --live` create one draft pull request per run.
+
+[installation]
+repo = "your-name/openfix-pilot"
+repo_id = 1
+installation_id = 1
+app_id = 1
+
+# One entry per issue. Together, sources and tests must list every .py file in the repository.
+[[bugs]]
+number = 42
+module = "storefront.pricing"
+function = "discounted_total"
+sources = ["storefront/__init__.py", "storefront/pricing.py"]
+tests = ["tests/test_pricing.py"]
+
+# Optional. The model must use this example exactly instead of proposing its own.
+[bugs.example]
+args = [100]
+expected = 90
