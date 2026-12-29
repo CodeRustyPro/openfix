@@ -36,7 +36,7 @@ uv run openfix publish RUN_ID      # the demo writes a draft to a local Git repo
 uv run openfix audit RUN_ID        # check the signed history
 ```
 
-To see it refuse, run `uv run openfix demo --scenario irrelevant`, `forbidden`, `regression` or `abstain`.
+To see it refuse, run `uv run openfix demo --scenario irrelevant`, `forbidden`, `tampering`, `regression` or `abstain`.
 
 ## How a run works
 
@@ -54,6 +54,8 @@ Repository code runs only in CPython compiled to WebAssembly, with no network, n
 OpenFix handles top-level functions that take and return JSON values, use only the standard library, and have `unittest` tests. The bug must produce a wrong return value. A function that raises an exception is reported as inconclusive.
 
 A passing example does not prove a fix is right. In our own scripted evaluation, one incomplete fix passed its example and then failed a hidden check. Read the example and both diffs before you approve.
+
+A deliberately deceptive fix can also fake the results of your existing tests. OpenFix blocks the direct ways to do this, but [not every way](OPENFIX_ARCHITECTURE.md#remaining-risk-existing-test-results-can-be-faked). Run those tests yourself before you merge.
 
 ## What has been tested
 

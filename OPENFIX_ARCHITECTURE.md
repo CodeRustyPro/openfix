@@ -48,15 +48,27 @@ A run can also end as `denied` (a rule was broken), `inconclusive` (a check coul
 
 ## Decisions that matter for safety
 
-**The sandbox does not decide whether a test passed.** Repository code could print a fake "passed". The verifier also calls the function separately, without telling the sandbox the expected answer, and compares the result outside. Both must agree.
+**The sandbox does not decide whether the new test passed.** Repository code could fake that result. The verifier also calls the function separately, without telling the sandbox the expected answer, and compares the result outside. Both must agree. The existing tests do not have this protection yet. See [the remaining risk](#remaining-risk-existing-test-results-can-be-faked).
 
-**The model writes data and one function body.** It never writes test code, runs commands or chooses files. OpenFix generates the test from the model's example. A syntax tree comparison refuses changes outside the authorized function.
+**The model writes data and one function body.** It never writes test code, runs commands or chooses files. OpenFix generates the test from the model's example. A syntax tree comparison refuses changes outside the authorized function. It also refuses a body that adds imports, attribute assignments, dunder names, `setattr`, `exec`, `eval` or `globals` that the original body did not have.
 
 **Approval covers exact bytes.** It binds the run, the authorization, the resulting files, the manifest and the archive. A change to any of them withdraws it.
 
 **Publishing never generates anything.** The broker sends files from the approved bundle. If a response is lost, a retry finds and checks the existing branch and draft.
 
 **Uncertain costs count in full.** A call's maximum cost is reserved before it is sent, and stays reserved if the outcome is unknown.
+
+## Remaining risk: existing test results can be faked
+
+The existing tests run in the same Python process as the proposed fix, and that process reports which tests passed. A fix that interferes with `unittest`, or returns an object that claims to equal everything, can make a broken change look like a clean regression run.
+
+The construct check above blocks the direct ways to do this. **It does not close the hole.** Python offers indirect routes, such as building a forbidden name from smaller strings, and we have confirmed that one of them still reaches review.
+
+- **What is affected:** the regression results for existing tests, including the count shown at review and in the draft pull request. Replaying the bundle repeats the fake result, so it does not reveal the problem.
+- **What is not affected:** the new test's result, which is compared outside the sandbox. The sandbox itself still has no network, credentials or writable files, and nothing is published without approval.
+- **What to do for now:** read the implementation diff before approving. Be suspicious of a fix that creates classes, calls `type` or `getattr`, joins strings into names or treats particular inputs specially. Run the existing tests yourself before merging.
+
+The planned fix is to compare existing test results outside the process that runs the proposed code.
 
 ## Known limits
 

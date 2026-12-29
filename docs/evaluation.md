@@ -25,9 +25,9 @@ A separate set of five calibration bugs all passed.
 
 ## Does it refuse what it should?
 
-Eight unauthorized operations were attempted against disposable local repositories, and none completed. They covered a bad webhook signature, a sender without write access, an irrelevant example, a forbidden file, a regression, a changed bundle, unsafe CI settings and a missing approval. Both legitimate operations, a replay and an approved draft, succeeded.
+Nine unauthorized operations were attempted against disposable local repositories, and none completed. They covered a bad webhook signature, a sender without write access, an irrelevant example, a forbidden file, a fix that disables the tests, a regression, a changed bundle, unsafe CI settings and a missing approval. Both legitimate operations, a replay and an approved draft, succeeded.
 
-These are known cases with known answers, not a penetration test.
+These are known cases with known answers, not a penetration test. At least one less direct way to fake existing test results [still works](../OPENFIX_ARCHITECTURE.md#remaining-risk-existing-test-results-can-be-faked).
 
 ## Run it yourself
 
