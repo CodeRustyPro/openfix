@@ -29,7 +29,21 @@ go -C supervisor build -o ../.openfix/openfix-replay .
 OPENFIX_REPLAY=$PWD/.openfix/openfix-replay uv run pytest tests/test_supervisor.py
 ```
 
-To test the gVisor container, run the **OpenFix checks** workflow manually on your branch.
+## Check the real repository workflow
+
+Run the offline agent, budget, and grading tests on your machine.
+
+```bash
+uv run pytest tests/test_agent.py tests/test_attempt.py tests/test_known_fix.py tests/test_model.py
+```
+
+The container checks require Linux and gVisor. Push your changes to `v1-rebuild`, then run the Param debugging task.
+
+```bash
+gh workflow run openfix.yml --ref v1-rebuild -f job=known-fix -f task=holoviz__param-1117
+```
+
+The `known-fix` job uses no model key. Only the Param task also runs a scripted repair. Download the `known-fix` artifact to inspect the baseline and the `scripted-attempt/` directory. The separate `agent` job makes paid calls and requires maintainer approval.
 
 ## Ground rules
 

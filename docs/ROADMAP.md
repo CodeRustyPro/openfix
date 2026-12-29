@@ -4,9 +4,9 @@
 
 ## Milestones
 
-1. **One known fix.** Run one SWE-rebench task in gVisor with no network. Its tests fail before the known fix and pass after it. No model calls.
-2. **Agent loop.**
-3. **Five real issues** with DeepSeek, [chosen by a fixed rule](../tasks/README.md).
+1. **Known fixes checked.** All [five pilot tasks](../tasks/README.md) passed their known-fix checks in gVisor with no network.
+2. **Agent loop checked with scripted replies.** On [Param #1117](https://github.com/CodeRustyPro/openfix/actions/runs/52564930718), a reproduction failed before the edit and passed afterward. A fresh container passed both target tests and all 94 listed regression tests. The script supplied the repair. This debugging task stays outside the pilot.
+3. **Run the [five preselected issues](../tasks/README.md) with DeepSeek.** The maintainer must approve paid runs.
 4. **Evidence and one live draft PR.**
 5. **10–20 issues, with and without reproduction,** to measure whether reproducing first helps.
 

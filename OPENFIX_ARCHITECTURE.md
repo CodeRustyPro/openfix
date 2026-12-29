@@ -1,5 +1,18 @@
 # OpenFix architecture
 
+## Real repositories
+
+Each [task](tasks/README.md) pins a repository image and a base commit. The Go supervisor starts a gVisor container with no network and runs commands as user 65534. Each command starts a new shell in the same working tree.
+
+1. `known_fix.py` checks the task in two fresh containers. Each target must report `FAILED` before the published fix and `PASSED` afterward. Every listed regression test must pass both times. Missing and skipped targets invalidate the check.
+2. `attempt.py solve` gives `agent.py` the issue, a chat function, and a shell function. The agent can send one Bash block per reply. It sees exit status, timeout information, and up to 12,000 characters of output. It has 30 replies, with the last reserved for `DONE`. The prompt asks for a reproduction before editing. Check the history to see whether it happened.
+3. The host saves `history.json`, `usage.json`, and `change.diff`. On a budget or turn limit it still tries to save the partial change. The model key stays on the host. The ledger reserves each call's maximum cost before dispatch. Separate CI jobs have separate ledgers.
+4. `attempt.py grade` applies the patch in a fresh container, excludes changes to the task's test files, and adds the held-out tests. It writes `after.log` and `result.json`. An empty diff or any listed test that fails to pass means `not fixed`. A passing change to tests or test configuration gets `needs review`. Otherwise the verdict is `fixed`.
+
+The grade covers only the listed tests. A patch can still interfere with how tests report results. Read the diff and logs before relying on a grade. This path does not sign bundles or publish pull requests.
+
+## WebAssembly demo
+
 One Python service handles every run, whether it starts from the CLI, a GitHub webhook or the evaluator. SQLite holds the state. The model, the sandbox and GitHub each sit behind a separate boundary, and none of them can approve a change.
 
 ```text

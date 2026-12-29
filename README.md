@@ -1,15 +1,25 @@
 # OpenFix
 
-OpenFix fixes small Python bugs for maintainers who opt in, and gives them evidence they can check for themselves. It reproduces the reported failure as a test, proposes a fix, and seals both into a signed bundle. Anyone you trust with the source can replay that bundle on another machine. Nothing is published until you approve that exact bundle, and then only as a draft pull request.
+OpenFix is an experimental Python bug fixer. On `v1-rebuild`, an agent works on an issue in a real repository inside gVisor. A fresh container grades the saved diff against tests the agent never saw. You can inspect the conversation, patch, and test results.
 
-**Status: 1.0.0 alpha.** The local demo runs end to end. The GitHub and DeepSeek adapters have only been tested against mocked HTTP. See [what has been tested](#what-has-been-tested).
+The [five pilot tasks](tasks/README.md) have passed their known-fix checks. We have yet to measure DeepSeek on those issues. Signed bundles and draft pull requests are still limited to the separate WebAssembly demo. See the [roadmap](docs/ROADMAP.md).
 
-## Try it
+## Check a real repository without a model key
+
+With GitHub Actions access, run this command from a checkout of this repository.
+
+```bash
+gh workflow run openfix.yml --ref v1-rebuild -f job=known-fix -f task=holoviz__param-1117
+```
+
+The job runs Param's tests before and after its published fix. It also runs the agent with scripted replies that reproduce the bug, edit the source, and repeat the reproduction. The grader checks that change in a fresh container. Download the `known-fix` artifact and compare `result.json` with `scripted-attempt/result.json`. [Read the grading rules](OPENFIX_ARCHITECTURE.md#real-repositories).
+
+## Try the local WebAssembly demo
 
 You need [uv](https://docs.astral.sh/uv/) and Git. The demo uses a scripted model and a local mock of GitHub, so it needs no keys and costs nothing.
 
 ```bash
-git clone https://github.com/CodeRustyPro/openfix.git
+git clone --branch v1-rebuild https://github.com/CodeRustyPro/openfix.git
 cd openfix
 uv sync
 uv run openfix doctor --install-runtime   # downloads a pinned 16 MB Python runtime
@@ -38,7 +48,7 @@ uv run openfix audit RUN_ID        # check the signed history
 
 To see it refuse, run `uv run openfix demo --scenario irrelevant`, `forbidden`, `tampering`, `regression` or `abstain`.
 
-## How a run works
+## How a demo run works
 
 1. **Authorize.** A maintainer with write access adds the `openfix:fix` label to an issue listed in the consent file.
 2. **Reproduce.** The existing tests must pass. The model then proposes one failing example, as data rather than code. OpenFix turns it into a test and freezes it.
@@ -47,11 +57,11 @@ To see it refuse, run `uv run openfix demo --scenario irrelevant`, `forbidden`, 
 5. **Review.** You approve the digest of one signed bundle. If the bundle, issue, base commit or consent file changes, the approval no longer counts.
 6. **Publish.** OpenFix replays the evidence, checks GitHub again and opens one draft pull request. It never merges, force-pushes or regenerates the fix.
 
-Repository code runs only in CPython compiled to WebAssembly, with no network, no credentials and read-only files. If that sandbox is unavailable, OpenFix stops. [The architecture guide](OPENFIX_ARCHITECTURE.md) covers the details.
+The demo runs repository code in CPython compiled to WebAssembly, with no network, no credentials and read-only files. If that sandbox is unavailable, OpenFix stops. [The architecture guide](OPENFIX_ARCHITECTURE.md) covers the details.
 
-## What it can fix
+## What the demo can fix
 
-OpenFix handles top-level functions that take and return JSON values, use only the standard library, and have `unittest` tests. The bug must produce a wrong return value. A function that raises an exception is reported as inconclusive.
+The demo handles top-level functions that take and return JSON values, use only the standard library, and have `unittest` tests. The bug must produce a wrong return value. A function that raises an exception is reported as inconclusive.
 
 A passing example does not prove a fix is right. In our own scripted evaluation, one incomplete fix passed its example and then failed a hidden check. Read the example and both diffs before you approve.
 
@@ -61,15 +71,16 @@ A deliberately deceptive fix can also fake the results of your existing tests. O
 
 | Area | Tested how |
 |---|---|
-| Sandbox, evidence, approval, audit | Real sandboxed runs on an Apple Silicon Mac |
+| Real repository agent loop | [Param in gVisor](https://github.com/CodeRustyPro/openfix/actions/runs/52564930718) with scripted replies. Both targets and 94 listed regression tests passed. Seven unlisted tests skipped because NumPy or pandas was unavailable. |
+| Demo sandbox, evidence, approval, audit | Real sandboxed runs on an Apple Silicon Mac |
 | Replay with a separate supervisor | Real runs through WebAssembly on the same Mac |
-| Replay in a gVisor container | One real replay of a demo bundle on GitHub's Ubuntu 24.04 machine, in a CI job started by hand |
+| Replay in a gVisor container | Replay of a demo bundle on GitHub's Ubuntu 24.04 runner |
 | GitHub App and DeepSeek | Mocked HTTP only. No live requests or paid calls |
 | Fix quality with a real model | Not measured. [The evaluation](docs/evaluation.md) uses scripted fixes |
 
 ## Guides
 
-- [Connect a pilot repository](docs/pilot.md)
+- [Connect a repository to the WebAssembly demo](docs/pilot.md)
 - [Replay evidence on another machine](docs/replay.md)
 - [Evaluation method and results](docs/evaluation.md)
 - [Architecture](OPENFIX_ARCHITECTURE.md)

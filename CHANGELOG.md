@@ -11,7 +11,9 @@ A rebuild around evidence a maintainer can check. It replaces the v0 pipeline an
 
 ### Added
 - Reproduction before repair, with a frozen test generated from the model's example
-- WebAssembly sandbox for all repository code
+- Real repository tasks in gVisor, with an offline shell, a bounded agent loop, and independent grading
+- A scripted repair of the Param debugging task in the `known-fix` workflow
+- WebAssembly sandbox for the local demo
 - Signed evidence bundles and `openfix verify` to replay them
 - `openfix-replay`, a Go supervisor for replaying on another machine, with an optional gVisor container
 - Approval tied to one exact bundle, and a signed history for every run
