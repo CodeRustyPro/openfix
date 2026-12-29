@@ -68,7 +68,7 @@ The construct check above blocks the direct ways to do this. **It does not close
 - **What is not affected:** the new test's result, which is compared outside the sandbox. The sandbox itself still has no network, credentials or writable files, and nothing is published without approval.
 - **What to do for now:** read the implementation diff before approving. Be suspicious of a fix that creates classes, calls `type` or `getattr`, joins strings into names or treats particular inputs specially. Run the existing tests yourself before merging.
 
-The planned fix is to compare existing test results outside the process that runs the proposed code.
+The way to close this is to judge existing tests outside the process that runs the proposed code. That work is parked, and its failing tests are on the `parked-comparison` branch.
 
 ## Known limits
 
