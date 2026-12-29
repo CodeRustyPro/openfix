@@ -2,7 +2,7 @@
 
 OpenFix fixes small Python bugs for maintainers who opt in, and gives them evidence they can check for themselves. It reproduces the reported failure as a test, proposes a fix, and seals both into a signed bundle. Anyone you trust with the source can replay that bundle on another machine. Nothing is published until you approve that exact bundle, and then only as a draft pull request.
 
-**Status: 1.0.0 alpha.** The local demo runs end to end. The GitHub and DeepSeek adapters have only been tested against mocked HTTP, and the gVisor container has not been run yet. See [what has been tested](#what-has-been-tested).
+**Status: 1.0.0 alpha.** The local demo runs end to end. The GitHub and DeepSeek adapters have only been tested against mocked HTTP. See [what has been tested](#what-has-been-tested).
 
 ## Try it
 
@@ -63,7 +63,7 @@ A deliberately deceptive fix can also fake the results of your existing tests. O
 |---|---|
 | Sandbox, evidence, approval, audit | Real sandboxed runs on an Apple Silicon Mac |
 | Replay with a separate supervisor | Real runs through WebAssembly on the same Mac |
-| Replay in a gVisor container | Fake Docker only. It needs a Linux host, and a manual CI job is ready to run |
+| Replay in a gVisor container | One real replay of a demo bundle on GitHub's Ubuntu 24.04 machine, in a CI job started by hand |
 | GitHub App and DeepSeek | Mocked HTTP only. No live requests or paid calls |
 | Fix quality with a real model | Not measured. [The evaluation](docs/evaluation.md) uses scripted fixes |
 

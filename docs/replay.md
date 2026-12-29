@@ -25,7 +25,7 @@ go -C supervisor build -o ../.openfix/openfix-replay .
 
 Use this on a Linux host for bundles you do not fully trust. The WebAssembly sandbox then runs inside a second one.
 
-> This path has only been tested against a fake Docker command. Run the **OpenFix checks** workflow manually to test it on a real gVisor host first.
+> This has been tested with one demo bundle on a GitHub Ubuntu 24.04 machine. To repeat that test, run the **OpenFix checks** workflow manually.
 
 [Install gVisor](https://gvisor.dev/docs/user_guide/install/) and register `runsc` with Docker. Then build the image from the same OpenFix version and replay:
 

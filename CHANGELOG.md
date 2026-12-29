@@ -13,7 +13,7 @@ A rebuild around evidence a maintainer can check. It replaces the v0 pipeline an
 - Reproduction before repair, with a frozen test generated from the model's example
 - WebAssembly sandbox for all repository code
 - Signed evidence bundles and `openfix verify` to replay them
-- `openfix-replay`, a Go supervisor for replaying on another machine, with an optional gVisor container that has not been run live yet
+- `openfix-replay`, a Go supervisor for replaying on another machine, with an optional gVisor container
 - Approval tied to one exact bundle, and a signed history for every run
 - GitHub App intake and draft publishing for one consenting repository, tested against mocked HTTP
 - DeepSeek adapter with spending limits enforced before each call, tested against mocked HTTP
