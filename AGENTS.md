@@ -1,6 +1,6 @@
 # Notes for agents
 
-Read this first, then [the roadmap](docs/ROADMAP.md). Update it when you decide something, or lose time to something the next agent could avoid. Keep it short: git history already records what changed.
+Read this first, then [the roadmap](docs/ROADMAP.md). Before suggesting a product idea, check [what we already tested](docs/product-research.md). Update it when you decide something, or lose time to something the next agent could avoid. Keep it short: git history already records what changed.
 
 ## Where things are
 
@@ -39,6 +39,7 @@ gh workflow run openfix.yml --ref BRANCH -f job=known-fix -f task=TASK_ID
 - **A task fails in 0.1 seconds:** suspect the setup first. `uv` stops if it can't write to its cache, which looked like three broken tasks.
 - **Files in an image's `/tmp` disappear:** the container mounts an empty `/tmp` over them.
 - **Two result formats:** older SWE-rebench tasks print a `pytest -rA` summary, and newer ones print JUnit XML. `known_fix.statuses` reads both.
+- **SWE-bench images keep Python in `/opt/miniconda3/envs/testbed/bin`**, not `/opt/conda`. Some published patches also lack the final newline that `git apply` needs.
 - **Harbor Hub returns 200 for datasets that don't exist:** compare the page contents.
 - **New workflow files can't be started by hand** until they are on `main`. Add a job to `openfix.yml` instead.
 - **A passing grade can be faked:** a patch that adds a `conftest.py` can turn failures into passes. `attempt.py` reports "needs review" when a change touches tests or pytest configuration.
