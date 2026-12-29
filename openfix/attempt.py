@@ -10,14 +10,12 @@ from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
+from .agent import Box, Model, run_agent
 from .audit import atomic
-from .container import Completed, Container
+from .container import Container
 from .domain import Refused, digest, encode, sha
 from .known_fix import Task, check_image, problems, run_tests, statuses, test_files
 from .model import DeepSeek, Gateway, ModelError
-
-type Model = Callable[[list[dict[str, str]]], str]
-type Box = Callable[[str], Completed]
 
 # A killed command can leave a lock behind. New files count as part of the change.
 DIFF = """rm -f .git/index.lock
@@ -91,6 +89,8 @@ def grade(supervisor: str, image: str, task: Task, out: Path) -> tuple[str, list
     atomic(out / "after.log", done.output.encode())
     results = statuses(done.output)
     wrong = problems("after", results, task.fixed)
+    if not change:
+        wrong.append("The agent made no changes.")
     touched = needs_review(task, change.decode())
     verdict = "not fixed" if wrong else "needs review" if touched else "fixed"
     record = {
@@ -131,8 +131,6 @@ def main() -> int:
 
     if not args.allow_paid:
         raise Refused("Solving makes paid DeepSeek calls. Pass --allow-paid to accept the cost.")
-    from .agent import run_agent  # pyright: ignore[reportMissingImports]
-
     args.ledger.parent.mkdir(parents=True, exist_ok=True)
     provider = DeepSeek(os.environ.get("DEEPSEEK_API_KEY", ""))
     gateway = Gateway(provider, args.ledger, uuid4().hex, args.budget)

@@ -8,12 +8,12 @@ There are two separate paths:
 
 | Path | Files | State |
 |---|---|---|
-| Real repositories in gVisor | `known_fix.py`, `attempt.py`, `container.py`, `supervisor/task.go`, `tasks/` | Active |
+| Real repositories in gVisor | `known_fix.py`, `attempt.py`, `agent.py`, `container.py`, `supervisor/task.go`, `tasks/` | Active |
 | Small functions in WebAssembly | `engine.py`, `sandbox.py`, `verification.py`, `demo.py`, `controls.py`, `evaluation.py`, `supervisor/replay.go` | Demo only. Don't extend it |
 
 `model.py`, `model_budget.py`, `audit.py` and `domain.py` serve both.
 
-`openfix/agent.py` is not here yet. The maintainer is writing it and its tests, so don't create either file. `attempt.py` calls it as `run_agent(model, box, issue)`, where `box` takes one shell command.
+`attempt.py` calls `run_agent(model, box, issue)` in `openfix/agent.py`. The model sees the issue and command results. Only `box` runs shell commands, inside the task container.
 
 ## Rules
 

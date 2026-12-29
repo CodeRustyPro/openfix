@@ -2,13 +2,14 @@ import json
 import shutil
 import subprocess
 
+import httpx
 import pytest
 
 from openfix import attempt, known_fix
 from openfix.container import Completed
 from openfix.domain import Refused
 from openfix.known_fix import Task
-from openfix.model import ModelError
+from openfix.model import DeepSeek, ModelError
 
 BASE = "a" * 40
 TASK = Task(
@@ -117,9 +118,10 @@ def test_change_is_graded_in_a_fresh_container_with_the_real_tests(containers, t
     assert json.loads((tmp_path / "result.json").read_text())["verdict"] == "not fixed"
 
 
-def test_empty_change_is_graded_as_not_fixed(containers, tmp_path):
+@pytest.mark.parametrize("output", [PASSED, PASSED.replace("PASSED t.py::new", "FAILED t.py::new")])
+def test_empty_change_is_graded_as_not_fixed(containers, tmp_path, output):
     containers.answers["diff"] = Completed(0, False, "", 0)
-    containers.answers["tests"] = PASSED.replace("PASSED t.py::new", "FAILED t.py::new - no")
+    containers.answers["tests"] = output
     solve(tmp_path)
     assert attempt.grade("supervisor", "image", TASK, tmp_path)[0] == "not fixed"
     assert containers.opened[1].calls[2][1] == TASK.test_patch
@@ -204,6 +206,50 @@ def test_solving_needs_consent_to_pay(monkeypatch, tmp_path):
     monkeypatch.setattr(attempt, "DeepSeek", lambda *_: pytest.fail("must not reach DeepSeek"))
     with pytest.raises(Refused, match="--allow-paid"):
         attempt.main()
+
+
+def test_solve_cli_runs_the_loop_through_the_budgeted_chat_adapter(
+    containers, monkeypatch, tmp_path
+):
+    requests = []
+    replies = iter(["```bash\ngit status\n```", "DONE"])
+
+    def respond(request):
+        requests.append(json.loads(request.content)["messages"])
+        message = {"role": "assistant", "content": next(replies)}
+        return httpx.Response(
+            200,
+            json={
+                "model": "deepseek-flash",
+                "choices": [{"finish_reason": "stop", "message": message}],
+                "usage": {
+                    "prompt_tokens": 100,
+                    "prompt_cache_hit_tokens": 0,
+                    "prompt_cache_miss_tokens": 100,
+                    "completion_tokens": 20,
+                    "total_tokens": 120,
+                },
+            },
+        )
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    provider = DeepSeek("unused", transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(attempt, "DeepSeek", lambda _: provider)
+    path = tmp_path / "task.json"
+    path.write_text(TASK.model_dump_json())
+    out = tmp_path / "out"
+    options = ["--image", "i", "--supervisor", "s", "--out", str(out)]
+    ledger = ["--ledger", str(tmp_path / "ledger")]
+    monkeypatch.setattr(
+        "sys.argv", ["attempt", "solve", str(path), *options, *ledger, "--allow-paid"]
+    )
+
+    assert attempt.main() == 0
+    assert (("bash", "-c", "git status"), "") in containers.opened[0].calls
+    assert requests[0][-1]["content"] == TASK.issue and "SECRET" not in json.dumps(requests)
+    assert "exit 0" in requests[1][-1]["content"]
+    assert json.loads((out / "history.json").read_text())[-1]["content"] == "DONE"
+    assert [row["status"] for row in json.loads((out / "usage.json").read_text())] == ["ok", "ok"]
 
 
 @pytest.mark.parametrize("only_the_test_file", [False, True])
