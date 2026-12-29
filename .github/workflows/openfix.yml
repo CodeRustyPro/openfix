@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      job:
+        description: What to run
+        type: choice
+        options: [checks, known-fix]
+        default: checks
 
 permissions:
   contents: read
@@ -15,6 +21,7 @@ env:
 
 jobs:
   test:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'checks'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -42,7 +49,7 @@ jobs:
       - run: uv build --no-sources
 
   gvisor:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.job == 'checks'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -56,7 +63,8 @@ jobs:
         with:
           go-version: "1.27.5"
           cache: false
-      - name: Install gVisor
+      - &install-gvisor
+        name: Install gVisor
         run: |
           curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
           echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
@@ -73,3 +81,46 @@ jobs:
           OPENFIX_REPLAY_IMAGE="$(docker build --quiet --file supervisor/Dockerfile .)"
           export OPENFIX_REPLAY_IMAGE
           uv run --frozen pytest tests/test_supervisor.py
+
+  known-fix:
+    if: github.event_name == 'workflow_dispatch' && inputs.job == 'known-fix'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TASK: tasks/holoviz__param-1117.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - *install-gvisor
+      - run: python -m pip install uv==0.8.23
+      - run: uv sync --locked
+      - run: go -C supervisor build -o "$OPENFIX_REPLAY" .
+      - name: Give the repository to the normal user
+        run: |
+          base="$(jq -r .base_image "$TASK")"
+          docker pull --quiet "$base"
+          image="$(docker build --quiet --build-arg "BASE=$base" - < supervisor/task.Dockerfile)"
+          echo "OPENFIX_TASK_IMAGE=$image" >> "$GITHUB_ENV"
+          for each in "$base" "$image"; do
+            echo "$each"
+            docker run --rm --runtime=runsc --network=none --user=65534:65534 --entrypoint=/bin/sh "$each" -c \
+              'stat -c "%U:%G %a %n" /testbed /testbed/setup.py /testbed/pyproject.toml 2>/dev/null
+               echo "$(find /testbed ! -user 65534 | wc -l) of $(find /testbed | wc -l) files belong to someone else"'
+          done
+      - name: Test the task container under gVisor
+        run: uv run --frozen pytest tests/test_known_fix.py
+      - name: Run the tests before and after the known fix
+        run: uv run --frozen python -m openfix.known_fix "$TASK" --image "$OPENFIX_TASK_IMAGE" --supervisor "$OPENFIX_REPLAY" --out known-fix
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: known-fix
+          path: known-fix

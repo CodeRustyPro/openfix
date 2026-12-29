@@ -31,7 +31,7 @@ build-backend = "hatchling.build"
 packages = ["openfix"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/openfix", "/tests", "/docs", "/examples", "/supervisor", "/.dockerignore", "/README.md", "/LICENSE", "/uv.lock"]
+include = ["/openfix", "/tests", "/docs", "/examples", "/supervisor", "/tasks", "/.dockerignore", "/README.md", "/LICENSE", "/uv.lock"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
