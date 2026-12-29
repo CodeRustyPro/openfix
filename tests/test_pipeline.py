@@ -253,6 +253,23 @@ def test_cli_explicit_gates_and_nonzero_failures(tmp_path):
 
 
 @live
+def test_fix_that_disables_assertions_never_reaches_review(broker):
+    body = (
+        "    import unittest\n"
+        "    unittest.TestCase._getAssertEqualityFunc = lambda *a: lambda *a, **k: None\n"
+        "    return 90\n"
+    )
+    forged = broker.task.source.splitlines(keepends=True)[0] + body
+    provider = FakeModel(
+        Reproduction(args=[100], expected=90), [Repair(files={"subject.py": forged})]
+    )
+    store = broker.store
+    run = engine.solve(store, broker.queue().id, provider, Path(RUNTIME)).run
+    assert run.phase == Phase.DENIED, evidence.for_run(store, run).checks["regressions"]
+    assert not store.bundle(run.id).exists()
+
+
+@live
 def test_real_cli_replay_without_run_database_and_without_agent(tmp_path):
     runner = CliRunner()
     home = tmp_path / "workspace"

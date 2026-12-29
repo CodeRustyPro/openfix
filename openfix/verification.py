@@ -25,7 +25,7 @@ def check_edit(worker: Sandbox, request: Request, edits: dict[str, str]) -> None
     scope = request.scope
     original = request.snapshot.files[scope.target]
     if not worker.permits(original, edits[scope.target], scope.function):
-        raise Refused("The patch changes code outside the authorized function body")
+        raise Refused("The patch edits outside the authorized body or adds a forbidden construct")
 
 
 def _complete(rows: list[TestResult]) -> list[TestResult]:

@@ -161,3 +161,43 @@ def test_only_the_authorized_function_body_can_change(runner):
         assert not runner.permits(base, unrelated, "add")
     with pytest.raises(SandboxError):
         runner.permits(base, "def (:", "add")
+
+
+@live
+@pytest.mark.parametrize(
+    "added",
+    [
+        "import unittest",
+        "from unittest import mock",
+        "a.total = 1",
+        "a.total += 1",
+        "a.total: int = 1",
+        "del a.total",
+        "(b, a.total) = 1, 2",
+        "for a.total in (1, 2): pass",
+        "kind = a.__class__",
+        "kind = type('T', (int,), {'__eq__': lambda *_: True})",
+        "class T(int):\n        def __eq__(self, other): return True",
+        "setattr(a, 'total', 1)",
+        "store = setattr",
+        "exec('a = 1')",
+        "eval('a')",
+        "globals()['keep'] = None",
+    ],
+)
+def test_a_repair_cannot_add_risky_constructs(runner, added):
+    base = "def add(a, b):\n    return a - b\n"
+    risky = base.replace("    return a - b", f"    {added}\n    return a + b")
+    assert not runner.permits(base, risky, "add")
+    assert runner.permits(risky, risky.replace("a + b", "b + a"), "add")
+
+
+@live
+def test_ordinary_repairs_stay_allowed(runner):
+    base = "def add(a, b):\n    from math import ceil, floor\n    return a - b\n"
+    for body in [
+        "    from math import floor\n    return floor(a) + b\n",
+        "    seen = {}\n    seen[a] = b\n    return a + b\n",
+        "    label = 'eval'\n    return a.real + b.real\n",
+    ]:
+        assert runner.permits(base, "def add(a, b):\n" + body, "add")

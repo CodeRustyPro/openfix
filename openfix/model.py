@@ -50,7 +50,8 @@ _TASKS = {
         "Fix the reported behavior. Preserve unrelated behavior. Give complete replacement "
         'text for changed files only, for example {"files":{"add.py":"def add(a, b): return a+b"}}. '
         "Change only the body of the specified top-level function in its named module. "
-        "Keep its signature, docstring, and all other text intact. No imports or commands."
+        "Keep its signature, docstring, and all other text intact. Do not add imports, attribute "
+        "assignments, dunder names, setattr, exec, eval, globals or commands."
     ),
 }
 

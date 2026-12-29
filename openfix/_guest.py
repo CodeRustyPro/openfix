@@ -74,28 +74,54 @@ def run_tests(paths):
     return outcomes
 
 
+def risky_constructs(body):
+    """Collect what a repair may keep but not add. This narrows tampering and cannot prevent it."""
+    import ast
+
+    found = set()
+    for node in (node for statement in body for node in ast.walk(statement)):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            source = (getattr(node, "module", None), getattr(node, "level", 0))
+            found.update(("import", *source, name.name, name.asname) for name in node.names)
+        elif isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+            found.add(("assign", ast.unparse(node)))
+        for _, value in ast.iter_fields(node):
+            for text in value if isinstance(value, list) else [value]:
+                if not isinstance(text, str):
+                    continue
+                if len(text) > 4 and text.startswith("__") and text.endswith("__"):
+                    found.add(("dunder", text))
+                elif text in {"setattr", "exec", "eval", "globals"}:
+                    if not isinstance(node, ast.Constant):
+                        found.add(("call", text))
+    return found
+
+
 def inspect_edit(function):
     import ast
 
-    def outside_body(name):
+    def split(name):
         data = Path("/work", name).read_bytes()
         tree = ast.parse(data)
         matches = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == function]
         if len(matches) != 1:
-            return None
+            return None, set()
         target = matches[0]
+        risky = risky_constructs(target.body)
         lines = data.splitlines(keepends=True)
         doc = ast.get_docstring(target, clean=False)
         target.body = []
-        return (
+        outside = (
             ast.dump(tree),
             doc,
             lines[: target.lineno - 1],
             lines[target.end_lineno :],
         )
+        return outside, risky
 
-    before = outside_body("original.py")
-    return before is not None and before == outside_body("candidate.py")
+    before, kept = split("original.py")
+    after, used = split("candidate.py")
+    return before is not None and before == after and used <= kept
 
 
 def main():
