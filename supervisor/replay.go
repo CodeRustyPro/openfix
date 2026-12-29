@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,24 +12,15 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strings"
-	"syscall"
 	"time"
 )
 
 const (
-	maxBundle   = 16 << 20
-	maxOutput   = 1 << 20
-	maxStderr   = 2 << 10
-	stopTimeout = 15 * time.Second
-	bundleName  = "bundle.tar.gz"
+	maxBundle  = 16 << 20
+	bundleName = "bundle.tar.gz"
 )
 
-var (
-	digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
-	imagePattern  = regexp.MustCompile(`^(?:[a-z0-9][a-z0-9._/:-]*@)?sha256:[a-f0-9]{64}$`)
-	errOutput     = errors.New("the replay exceeded its output limit")
-)
+var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type options struct {
 	bundle, digest, image, openfix, runtime string
@@ -134,95 +123,16 @@ func onHost(ctx context.Context, opts options, root, evidence string) ([]byte, e
 }
 
 func inContainer(ctx context.Context, opts options, root, evidence string) ([]byte, error) {
-	if !imagePattern.MatchString(opts.image) {
-		return nil, errors.New("pin the image as sha256:ID or NAME@sha256:DIGEST")
-	}
-	docker, err := exec.LookPath("docker")
+	client, err := newDocker(root)
 	if err != nil {
-		return nil, fmt.Errorf("isolation is unavailable: %w", err)
-	}
-	config := filepath.Join(root, "docker")
-	if err := os.Mkdir(config, 0o700); err != nil {
 		return nil, err
 	}
-	env := []string{"PATH=" + os.Getenv("PATH"), "DOCKER_CONFIG=" + config}
-
-	container := func(option, entrypoint string, args ...string) ([]byte, error) {
-		name := "openfix-replay-" + strings.ToLower(rand.Text())
-		argv := append([]string{
-			"run", "--rm", "--name=" + name, "--pull=never", "--log-driver=none",
-			"--runtime=runsc", "--network=none", "--read-only", "--cap-drop=ALL",
-			"--security-opt=no-new-privileges", "--user=65534:65534",
-			"--cpus=2", "--memory=2g", "--memory-swap=2g", "--pids-limit=512",
-			"--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777",
-			option, "--entrypoint=" + entrypoint, opts.image,
-		}, args...)
-		output, err := run(ctx, root, env, docker, argv...)
-		if err != nil {
-			err = errors.Join(err, remove(ctx, root, env, docker, name))
-		}
-		return output, err
+	if err := client.checkIsolation(ctx, opts.image); err != nil {
+		return nil, err
 	}
-
-	// The operator pins the image, so this catches a misconfigured runtime rather than a hostile one.
-	// Docker's default seccomp profile blocks dmesg without CAP_SYSLOG. Only this container, which never
-	// sees the evidence, runs without that profile.
-	kernel, err := container("--security-opt=seccomp=unconfined", "dmesg")
-	if err != nil {
-		return nil, fmt.Errorf("isolation is unavailable: %w", err)
-	}
-	if !bytes.Contains(kernel, []byte("Starting gVisor")) {
-		return nil, errors.New("isolation is unavailable: the runsc runtime did not start gVisor")
-	}
-	return container("--mount=type=bind,src="+evidence+",dst=/evidence,readonly",
+	return client.once(ctx, opts.image, "--mount=type=bind,src="+evidence+",dst=/evidence,readonly",
 		"openfix", "--json", "--runtime", "/opt/openfix/python.zip",
 		"verify", "/evidence/"+bundleName, "--digest", opts.digest)
-}
-
-// remove stops a container that outlived its client. Killing the client alone leaves it running.
-func remove(ctx context.Context, root string, env []string, docker, name string) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
-	defer cancel()
-	_, err := run(ctx, root, env, docker, "rm", "--force", name)
-	if err == nil || strings.Contains(err.Error(), "No such container") {
-		return nil
-	}
-	return fmt.Errorf("container %s may still be running: %w", name, err)
-}
-
-func run(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	stdout := capture{limit: maxOutput, overflow: func() { cancel(errOutput) }}
-	stderr := capture{limit: maxStderr, overflow: func() {}}
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, &stdout, &stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 5 * time.Second
-	err := cmd.Run()
-	if cause := context.Cause(ctx); cause != nil {
-		return nil, cause
-	}
-	if err != nil && stderr.data.Len() > 0 {
-		err = fmt.Errorf("%w: %q", err, stderr.data.String())
-	}
-	return stdout.data.Bytes(), err
-}
-
-type capture struct {
-	data     bytes.Buffer
-	limit    int
-	overflow func()
-}
-
-func (c *capture) Write(p []byte) (int, error) {
-	if room := c.limit - c.data.Len(); len(p) > room {
-		c.data.Write(p[:room])
-		c.overflow()
-		return len(p), nil
-	}
-	return c.data.Write(p)
 }
 
 type testResult struct {
