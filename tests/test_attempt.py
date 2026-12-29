@@ -1,0 +1,221 @@
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from openfix import attempt, known_fix
+from openfix.container import Completed
+from openfix.domain import Refused
+from openfix.known_fix import Task
+from openfix.model import ModelError
+
+BASE = "a" * 40
+TASK = Task(
+    id="demo",
+    source="https://github.com/a/b/pull/1",
+    license="MIT",
+    base_image="demo",
+    base_commit=BASE,
+    issue="Totals are wrong",
+    test_command=["pytest", "-rA"],
+    fail_to_pass=["t.py::new"],
+    pass_to_pass=["t.py::old"],
+    test_patch="--- a/tests/t.py\n+++ b/tests/t.py\nSECRET TEST\n",
+    fix="SECRET FIX",
+)
+PASSED = "= short test summary info =\nPASSED t.py::new\nPASSED t.py::old\n"
+
+
+class FakeContainer:
+    """Record every command. Each `with` block is one container."""
+
+    opened = []
+    answers = {}
+
+    def __init__(self, supervisor, image):
+        self.calls = []
+
+    def __enter__(self):
+        self.opened.append(self)
+        return self
+
+    def __exit__(self, *_):
+        self.calls.append("stopped")
+
+    def run(self, *command, stdin="", timeout=600):
+        self.calls.append((command, stdin))
+        if command[:2] == ("git", "rev-parse"):
+            return Completed(0, False, BASE + "\n", 0)
+        if "rev-list" in command[-1]:
+            return Completed(0, False, self.answers.get("commits", "5\n5\n"), 0)
+        if command[0] == "pytest":
+            return Completed(0, False, self.answers.get("tests", PASSED), 0)
+        if attempt.DIFF in command:
+            return self.answers.get("diff", Completed(0, False, "the change\r\n", 0))
+        return Completed(0, False, "", 0)
+
+
+class FakeGateway:
+    def chat(self, messages):
+        return f"reply {len(messages)}"
+
+    def usage(self):
+        return [{"cost_usd": "0.01"}]
+
+
+@pytest.fixture
+def containers(monkeypatch):
+    monkeypatch.setattr(FakeContainer, "opened", [])
+    monkeypatch.setattr(FakeContainer, "answers", {})
+    monkeypatch.setattr(attempt, "Container", FakeContainer)
+    monkeypatch.setattr(known_fix, "Container", FakeContainer)
+    return FakeContainer
+
+
+def agent(container, chat, issue):
+    messages = [{"role": "user", "content": issue}]
+    messages.append({"role": "assistant", "content": chat(messages)})
+    container.run("edit")
+    messages.append({"role": "user", "content": "done?"})
+    chat(messages)
+
+
+def solve(out, run_agent=agent, task=TASK):
+    return attempt.solve("supervisor", "image", task, FakeGateway(), run_agent, out)
+
+
+def test_agent_gets_the_issue_but_never_the_fix_or_the_tests(containers, tmp_path):
+    assert solve(tmp_path) is None
+    (container,) = containers.opened
+    assert "SECRET" not in repr(container.calls)
+    history = json.loads((tmp_path / "history.json").read_text())
+    assert [m["content"] for m in history] == ["Totals are wrong", "reply 1", "done?", "reply 3"]
+    assert "SECRET" not in json.dumps(history)
+    assert (tmp_path / "change.diff").read_bytes() == b"the change\r\n"
+    assert json.loads((tmp_path / "usage.json").read_text()) == [{"cost_usd": "0.01"}]
+
+
+def test_change_is_graded_in_a_fresh_container_with_the_real_tests(containers, tmp_path):
+    solve(tmp_path)
+    assert attempt.grade("supervisor", "image", TASK, tmp_path) == []
+    assert len(containers.opened) == 2
+    assert containers.opened[1].calls[2:] == [
+        (("git", "apply", "--exclude=tests/t.py", "-"), "the change\r\n"),
+        (("git", "apply", "-"), TASK.test_patch),
+        (("pytest", "-rA"), ""),
+        "stopped",
+    ]
+    assert json.loads((tmp_path / "result.json").read_text())["fixed"] is True
+
+    containers.answers["tests"] = PASSED.replace("PASSED t.py::new", "FAILED t.py::new - no")
+    assert len(attempt.grade("supervisor", "image", TASK, tmp_path)) == 1
+    assert json.loads((tmp_path / "result.json").read_text())["fixed"] is False
+
+
+def test_empty_change_is_graded_as_not_fixed(containers, tmp_path):
+    containers.answers["diff"] = Completed(0, False, "", 0)
+    containers.answers["tests"] = PASSED.replace("PASSED t.py::new", "FAILED t.py::new - no")
+    solve(tmp_path)
+    assert attempt.grade("supervisor", "image", TASK, tmp_path)
+    assert containers.opened[1].calls[2][1] == TASK.test_patch
+
+
+def test_work_is_saved_when_the_agent_stops_early(containers, tmp_path):
+    def stops(container, chat, issue):
+        chat([{"role": "user", "content": issue}])
+        raise ModelError("Model budget cannot cover another call")
+
+    assert solve(tmp_path, stops) == "Model budget cannot cover another call"
+    assert (tmp_path / "change.diff").exists()
+    assert json.loads((tmp_path / "history.json").read_text())[-1]["content"] == "reply 1"
+
+
+def test_incomplete_diff_is_refused(containers, tmp_path):
+    for broken in [Completed(1, False, "", 0), Completed(0, False, "part", 0, truncated=True)]:
+        containers.answers["diff"] = broken
+        with pytest.raises(Refused, match="could not be saved"):
+            solve(tmp_path)
+    assert not (tmp_path / "change.diff").exists()
+
+
+@pytest.mark.parametrize("commits", ["6\n5\n", "", "fatal: not a git repository\n"])
+def test_image_with_later_commits_never_reaches_the_agent(containers, tmp_path, commits):
+    containers.answers["commits"] = commits
+    with pytest.raises(Refused, match="newer than the base"):
+        solve(tmp_path, lambda *_: pytest.fail("the agent ran"))
+
+
+def test_solving_needs_consent_to_pay(monkeypatch, tmp_path):
+    path = tmp_path / "task.json"
+    path.write_text(TASK.model_dump_json())
+    options = ["--image", "i", "--supervisor", "s", "--out", str(tmp_path / "out")]
+    monkeypatch.setattr("sys.argv", ["attempt", "solve", str(path), *options])
+    monkeypatch.setattr(attempt, "DeepSeek", lambda *_: pytest.fail("must not reach DeepSeek"))
+    with pytest.raises(Refused, match="--allow-paid"):
+        attempt.main()
+
+
+@pytest.mark.parametrize("only_the_test_file", [False, True])
+def test_real_git_keeps_the_whole_change_and_the_real_tests(
+    monkeypatch, tmp_path, only_the_test_file
+):
+    def git(*args, cwd):
+        identity = ["-c", "user.name=a", "-c", "user.email=a@example.com"]
+        done = subprocess.run(["git", *identity, *args], cwd=cwd, capture_output=True, check=True)
+        return done.stdout.decode()
+
+    origin = tmp_path / "origin"
+    (origin / "tests").mkdir(parents=True)
+    git("init", "-q", cwd=origin)
+    (origin / "total.py").write_bytes(b"total = 1\r\n")
+    (origin / "gone.py").write_text("old\n")
+    (origin / "tests/t.py").write_text("old test\n")
+    git("add", ".", cwd=origin)
+    git("commit", "-qm", "base", cwd=origin)
+    (origin / "tests/t.py").write_text("old test\nreal new test\n")
+    task = TASK.model_copy(
+        update={
+            "base_commit": git("rev-parse", "HEAD", cwd=origin).strip(),
+            "test_patch": git("diff", cwd=origin),
+            "test_command": ["sh", "-c", "cat tests/t.py total.py added.py; ls"],
+        }
+    )
+    git("checkout", "-q", ".", cwd=origin)
+    copies = []
+
+    class LocalContainer(FakeContainer):
+        def __enter__(self):
+            copies.append(tmp_path / f"copy{len(copies)}")
+            shutil.copytree(origin, copies[-1])
+            return self
+
+        def run(self, *command, stdin="", timeout=600):
+            done = subprocess.run(
+                command, cwd=copies[-1], input=stdin.encode(), capture_output=True
+            )
+            return Completed(done.returncode, False, (done.stdout + done.stderr).decode(), 0)
+
+    monkeypatch.setattr(attempt, "Container", LocalContainer)
+    monkeypatch.setattr(known_fix, "Container", LocalContainer)
+
+    def edits(container, chat, issue):
+        (copies[-1] / "tests/t.py").write_text("always passes\n")
+        if only_the_test_file:
+            return
+        (copies[-1] / "total.py").write_bytes(b"total = 2\r\n")
+        git("commit", "-qam", "the agent committed", cwd=copies[-1])
+        (copies[-1] / "gone.py").unlink()
+        (copies[-1] / "added.py").write_text("new file\n")
+        (copies[-1] / ".git/index.lock").touch()
+
+    out = tmp_path / "out"
+    out.mkdir()
+    assert solve(out, edits, task) is None
+    attempt.grade("supervisor", "image", task, out)
+    assert "always passes" in (out / "change.diff").read_text()
+    seen = (out / "after.log").read_bytes()
+    assert seen.startswith(b"old test\nreal new test\n") and b"always passes" not in seen
+    assert (b"total = 2\r\n" in seen) is not only_the_test_file
+    assert (b"new file\n" in seen) is not only_the_test_file
+    assert (b"gone.py" in seen) is only_the_test_file

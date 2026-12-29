@@ -9,8 +9,18 @@ on:
       job:
         description: What to run
         type: choice
-        options: [checks, known-fix]
+        options: [checks, known-fix, agent]
         default: checks
+      task:
+        description: Task for known-fix and agent
+        default: holoviz__param-1117
+      allow_paid:
+        description: Allow paid DeepSeek calls for agent
+        type: boolean
+        default: false
+      budget:
+        description: Most the agent may spend, in USD
+        default: "0.50"
 
 permissions:
   contents: read
@@ -86,24 +96,31 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.job == 'known-fix'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      TASK: tasks/holoviz__param-1117.json
+    env: &task-env
+      TASK: tasks/${{ inputs.task }}.json
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+      - &go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: "1.27.5"
           cache: false
       - *install-gvisor
-      - run: python -m pip install uv==0.8.23
-      - run: uv sync --locked
-      - run: go -C supervisor build -o "$OPENFIX_REPLAY" .
-      - name: Give the repository to the normal user
+      - &uv
+        run: python -m pip install uv==0.8.23
+      - &sync
+        run: uv sync --locked
+      - &supervisor
+        run: go -C supervisor build -o "$OPENFIX_REPLAY" .
+      - &task-image
+        name: Give the repository to the normal user
         run: |
           base="$(jq -r .base_image "$TASK")"
           docker pull --quiet "$base"
@@ -124,3 +141,31 @@ jobs:
         with:
           name: known-fix
           path: known-fix
+
+  # Makes paid model calls. It needs both the agent option and allow_paid.
+  agent:
+    if: github.event_name == 'workflow_dispatch' && inputs.job == 'agent' && inputs.allow_paid
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: *task-env
+    steps:
+      - *checkout
+      - *python
+      - *go
+      - *install-gvisor
+      - *uv
+      - *sync
+      - *supervisor
+      - *task-image
+      - name: Let the agent work on the issue
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          BUDGET: ${{ inputs.budget }}
+        run: uv run --frozen python -m openfix.attempt solve "$TASK" --image "$OPENFIX_TASK_IMAGE" --supervisor "$OPENFIX_REPLAY" --out attempt --budget "$BUDGET" --allow-paid
+      - name: Grade the change with the new tests
+        run: uv run --frozen python -m openfix.attempt grade "$TASK" --image "$OPENFIX_TASK_IMAGE" --supervisor "$OPENFIX_REPLAY" --out attempt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: attempt
+          path: attempt

@@ -17,11 +17,16 @@ class Task(Record):
     license: str
     base_image: str
     base_commit: str
+    issue: str
     test_command: list[str]
     fail_to_pass: list[str]
     pass_to_pass: list[str]
     test_patch: str
     fix: str
+
+    @property
+    def fixed(self) -> dict[str, str]:
+        return dict.fromkeys(self.fail_to_pass + self.pass_to_pass, "PASSED")
 
 
 def statuses(output: str) -> dict[str, str]:
@@ -35,26 +40,44 @@ def statuses(output: str) -> dict[str, str]:
     return found
 
 
-def problems(task: Task, before: dict[str, str], after: dict[str, str]) -> list[str]:
-    wanted = [(test, "before", before, "FAILED") for test in task.fail_to_pass]
-    wanted += [(test, "before", before, "PASSED") for test in task.pass_to_pass]
-    wanted += [(test, "after", after, "PASSED") for test in task.fail_to_pass + task.pass_to_pass]
+def problems(when: str, results: dict[str, str], expected: dict[str, str]) -> list[str]:
     return [
         f"{when} the fix, {test} should be {status} but was {results.get(test, 'missing')}"
-        for test, when, results, status in wanted
+        for test, status in expected.items()
         if results.get(test) != status
     ]
 
 
-def attempt(supervisor: str, image: str, task: Task, patches: list[str]) -> Completed:
+def check_image(container: Container, task: Task) -> None:
+    """The repository must be at the base commit and hold no commit that came after it."""
+    head = container.run("git", "rev-parse", "HEAD").output.strip()
+    if head != task.base_commit:
+        raise Refused(f"The image does not hold the expected commit: {head}")
+    count = (
+        "git cat-file --batch-all-objects --batch-check='%(objecttype)' | grep -c '^commit$'"
+        " && git rev-list --count HEAD"
+    )
+    commits = container.run("sh", "-c", count).output.split()
+    if len(commits) != 2 or commits[0] != commits[1]:
+        raise Refused("The image's git history may hold commits newer than the base commit")
+
+
+def apply(container: Container, patch: str, *options: str) -> None:
+    applied = container.run("git", "apply", *options, "-", stdin=patch)
+    if applied.exit_code:
+        raise Refused(f"A patch does not apply: {applied.output.strip()}")
+
+
+def run_tests(supervisor: str, image: str, task: Task, fix: str = "") -> Completed:
+    """Run the task's tests in a fresh container. The task's test files win over the fix's."""
+    tests = {
+        line[6:] for line in task.test_patch.splitlines() if line.startswith(("--- a/", "+++ b/"))
+    }
     with Container(supervisor, image) as container:
-        head = container.run("git", "rev-parse", "HEAD")
-        if head.output.strip() != task.base_commit:
-            raise Refused(f"The image does not hold the expected commit: {head.output.strip()}")
-        for patch in patches:
-            applied = container.run("git", "apply", "-", stdin=patch)
-            if applied.exit_code:
-                raise Refused(f"A patch does not apply: {applied.output.strip()}")
+        check_image(container, task)
+        if fix:
+            apply(container, fix, *(f"--exclude={path}" for path in sorted(tests)))
+        apply(container, task.test_patch)
         done = container.run(*task.test_command)
         if done.timed_out:
             raise Refused(f"The tests did not finish:\n{done.output}")
@@ -72,13 +95,15 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
 
     results = {}
-    for when, patches in (("before", [task.test_patch]), ("after", [task.test_patch, task.fix])):
-        done = attempt(args.supervisor, args.image, task, patches)
+    for when, fix in (("before", ""), ("after", task.fix)):
+        done = run_tests(args.supervisor, args.image, task, fix)
         atomic(args.out / f"{when}.log", done.output.encode())
         results[when] = statuses(done.output)
         print(f"===== {when} the known fix: exit {done.exit_code}, {done.seconds:.1f}s")
         print(done.output, flush=True)
-    wrong = problems(task, results["before"], results["after"])
+    broken = task.fixed | dict.fromkeys(task.fail_to_pass, "FAILED")
+    wrong = problems("before", results["before"], broken)
+    wrong += problems("after", results["after"], task.fixed)
     record = {
         "task": task.id,
         "task_sha256": digest(task.model_dump()),
@@ -88,11 +113,10 @@ def main() -> int:
         **results,
     }
     atomic(args.out / "result.json", encode(record))
-    expected = set(task.fail_to_pass + task.pass_to_pass)
     print(
         f"===== {task.id}: {len(task.fail_to_pass)} target and {len(task.pass_to_pass)} other tests"
     )
-    for test in sorted((results["before"].keys() | results["after"].keys()) - expected):
+    for test in sorted((results["before"].keys() | results["after"].keys()) - task.fixed.keys()):
         print("Not in the task's lists:", test)
     print("\n".join(wrong) or "Every listed test did what the task says it should.")
     return bool(wrong)

@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 from openfix.container import Container
-from openfix.known_fix import Task, problems, statuses
+from openfix.domain import Refused
+from openfix.known_fix import Task, check_image, problems, statuses
 
 SUPERVISOR = os.environ.get("OPENFIX_REPLAY", "")
 IMAGE = os.environ.get("OPENFIX_TASK_IMAGE", "")
@@ -41,20 +42,12 @@ def test_only_the_final_summary_counts():
 
 
 def test_every_listed_test_must_behave_as_expected():
-    task = Task.model_construct(fail_to_pass=["new"], pass_to_pass=["old"])
-    good = {"new": "FAILED", "old": "PASSED"}, {"new": "PASSED", "old": "PASSED"}
-    assert problems(task, *good) == []
-    for when, test, status in [
-        (0, "new", "PASSED"),
-        (0, "new", "ERROR"),
-        (0, "old", "FAILED"),
-        (1, "new", "FAILED"),
-        (1, "old", "FAILED"),
-    ]:
-        changed = [dict(results) for results in good]
-        changed[when][test] = status
-        assert len(problems(task, *changed)) == 1
-    assert len(problems(task, good[0], {})) == 2
+    expected = {"new": "PASSED", "old": "PASSED"}
+    assert problems("after", expected | {"unlisted": "FAILED"}, expected) == []
+    assert problems("after", {"new": "PASSED", "old": "ERROR"}, expected) == [
+        "after the fix, old should be PASSED but was ERROR"
+    ]
+    assert len(problems("after", {}, expected)) == 2
 
 
 @pytest.fixture
@@ -73,6 +66,22 @@ def test_normal_user_can_edit_and_edits_last_for_one_attempt(container):
     assert "README.md" in container.run("git", "status", "--short").output
     with Container(SUPERVISOR, IMAGE) as another:
         assert another.run("git", "status", "--short").output == ""
+
+
+def test_image_never_holds_later_commits(container):
+    task = Task.model_validate_json(TASKS[0].read_bytes())
+    check_image(container, task)
+    later = "git -c user.name=a -c user.email=a@b commit-tree -p HEAD -m later HEAD^{tree}"
+    assert container.run("sh", "-c", later).exit_code == 0
+    with pytest.raises(Refused, match="newer"):
+        check_image(container, task)
+
+
+def test_long_output_is_cut_and_the_container_kept(container):
+    done = container.run("sh", "-c", "echo first; seq 400000; echo last; exit 3")
+    assert done.truncated and done.exit_code == 3 and not done.timed_out
+    assert done.output.startswith("first\n1\n") and done.output.endswith("400000\nlast\n")
+    assert container.run("echo", "still here").output == "still here\n"
 
 
 def test_timeout_kills_everything_the_command_started(container):
