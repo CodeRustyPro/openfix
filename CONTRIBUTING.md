@@ -1,55 +1,42 @@
 # Contributing to OpenFix
 
-Thank you for your interest in contributing to OpenFix! 🎉
+## Set up
 
-## Getting Started
+You need [uv](https://docs.astral.sh/uv/) and Git, plus Go 1.27 if you change the supervisor.
 
-1. **Fork** the repository
-2. **Clone** your fork: `git clone https://github.com/your-username/openfix.git`
-3. **Install** dependencies: `pip install -r requirements.txt`
-4. **Create** a branch: `git checkout -b feature/your-feature-name`
-
-## Development Guidelines
-
-### Code Style
-
-- Follow PEP 8
-- Use type hints for function signatures
-- Run `black` for formatting: `black .`
-- Run `isort` for imports: `isort .`
-
-### Testing
-
-- Write tests for new features
-- Ensure all tests pass: `pytest tests/`
-- Aim for >80% code coverage
-
-### Commit Messages
-
-Use conventional commits format:
-
-```
-feat: add new feature
-fix: resolve bug 
-docs: update README
-test: add unit tests
-refactor: improve code structure
+```bash
+uv sync
+uv run openfix doctor --install-runtime
 ```
 
-### Pull Requests
+## Check your change
 
-1. Update documentation if needed
-2. Add tests for new functionality
-3. Ensure CI passes
-4. Link related issues
-5. Request review from maintainers
+CI runs the same commands:
 
-## Code of Conduct
+```bash
+uv run ruff check openfix tests
+uv run ruff format --check openfix tests
+uv run pyright openfix
+uv run pytest
+```
 
-Be respectful, inclusive, and professional. See full [Code of Conduct](CODE_OF_CONDUCT.md).
+Sandbox tests are skipped if the runtime is not installed, so run `doctor` first. For the supervisor:
 
-## Questions?
+```bash
+go -C supervisor vet ./...
+go -C supervisor test -race ./...
+go -C supervisor build -o ../.openfix/openfix-replay .
+OPENFIX_REPLAY=$PWD/.openfix/openfix-replay uv run pytest tests/test_supervisor.py
+```
 
-Open a [discussion](https://github.com/yourusername/openfix/discussions) or reach out via issues.
+To test the gVisor container, run the **OpenFix checks** workflow manually on your branch.
 
-Happy coding! 🚀
+## Ground rules
+
+- Tests must not use the network, real credentials or paid models. Use mocked HTTP and the scripted model.
+- Never run repository code outside the sandbox, even in a test.
+- If a check cannot be completed, the run must stop. Add a test that shows it does.
+- Changing `_guest.py`, `_wasm_worker.py`, the limits or the runtime means older bundles no longer replay on the new version. Say so in the changelog.
+- Changing the evidence format or policy needs a new version string.
+
+Use [conventional commits](https://www.conventionalcommits.org/), such as `fix: reject duplicate test IDs`.

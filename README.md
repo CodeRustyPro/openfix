@@ -1,249 +1,77 @@
-# OpenFix 🤖
+# OpenFix
 
-> AI-powered GitHub issue solver that automatically discovers bugs, generates patches, and creates pull requests.
+OpenFix fixes small Python bugs for maintainers who opt in, and gives them evidence they can check for themselves. It reproduces the reported failure as a test, proposes a fix, and seals both into a signed bundle. Anyone you trust with the source can replay that bundle on another machine. Nothing is published until you approve that exact bundle, and then only as a draft pull request.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+**Status: 1.0.0 alpha.** The local demo runs end to end. The GitHub and DeepSeek adapters have only been tested against mocked HTTP, and the gVisor container has not been run yet. See [what has been tested](#what-has-been-tested).
 
----
+## Try it
 
-## ✨ Features
-
-- 🔍 **Automatic Issue Discovery** - Scans repositories and triages issues by likelihood of automated fix
-- 🛠️ **AI Patch Generation** - Uses Gemini AI to generate code patches with validation
-- 🔄 **Iterative Repair** - Self-improving patches through validation feedback loops
-- 📊 **Confidence Scoring** - Risk assessment (0-100) for each generated patch
-- 🎯 **Draft PR Creation** - Automatically creates PRs with AI disclosure and review checklist
-- ⚡ **GitHub Actions** - Full CI/CD integration for automated workflows
-- 🖥️ **Interactive CLI** - Beautiful terminal UI for patch review and approval
-
----
-
-## 🚀 Quick Start
-
-### Installation
+You need [uv](https://docs.astral.sh/uv/) and Git. The demo uses a scripted model and a local mock of GitHub, so it needs no keys and costs nothing.
 
 ```bash
 git clone https://github.com/CodeRustyPro/openfix.git
 cd openfix
-
-pip install -r requirements.txt
-
-export GEMINI_API_KEY="your-gemini-api-key"
-export GITHUB_TOKEN="your-github-token"
+uv sync
+uv run openfix doctor --install-runtime   # downloads a pinned 16 MB Python runtime
+uv run openfix demo
 ```
 
-### Basic Usage
+The demo shop should give 10% off orders of $100 or more, but charges full price at exactly $100. OpenFix prints a run ID and stops for review:
+
+```text
+OpenFix   /   REVIEW
+Issue             openfix/storefront#42   Apply the discount at exactly $100
+Reproduction      FAIL on base   →   PASS on candidate
+Regressions       2/2 passed with matching test IDs
+Changed files     subject.py, tests/test_openfix_42.py
+```
+
+Continue with the run ID and the manifest digest it printed:
 
 ```bash
-# 1. Discover issues in a repository
-python agents/discovery/discover_issues.py https://github.com/owner/repo
-
-# 2. Generate a patch for a specific issue (interactive)
-python scripts/cli.py solve https://github.com/owner/repo --issue 123
-
-# 3. Full automation (discover + patch + PR)
-python scripts/automate_full_pipeline.py \\
-  --repo-url https://github.com/owner/repo \\
-  --create-pr
+uv run openfix review RUN_ID       # both diffs, every check, the policy and the cost
+uv run openfix verify RUN_ID       # replay the evidence in a fresh sandbox
+uv run openfix approve RUN_ID --digest MANIFEST --confirm-relevance
+uv run openfix publish RUN_ID      # the demo writes a draft to a local Git repository
+uv run openfix audit RUN_ID        # check the signed history
 ```
 
----
+To see it refuse, run `uv run openfix demo --scenario irrelevant`, `forbidden`, `regression` or `abstain`.
 
-## 📖 Usage Guide
+## How a run works
 
-### CLI Commands
+1. **Authorize.** A maintainer with write access adds the `openfix:fix` label to an issue listed in the consent file.
+2. **Reproduce.** The existing tests must pass. The model then proposes one failing example, as data rather than code. OpenFix turns it into a test and freezes it.
+3. **Repair.** The model may change the body of one named function. Any other edit is refused.
+4. **Verify.** Fresh sandboxes repeat the frozen test on the original and the fix, then rerun the existing tests. A skipped, flaky or missing test stops the run.
+5. **Review.** You approve the digest of one signed bundle. If the bundle, issue, base commit or consent file changes, the approval no longer counts.
+6. **Publish.** OpenFix replays the evidence, checks GitHub again and opens one draft pull request. It never merges, force-pushes or regenerates the fix.
 
-**Discover Issues:**
-```bash
-python scripts/cli.py discover https://github.com/owner/repo --limit 10
-```
+Repository code runs only in CPython compiled to WebAssembly, with no network, no credentials and read-only files. If that sandbox is unavailable, OpenFix stops. [The architecture guide](OPENFIX_ARCHITECTURE.md) covers the details.
 
-**Solve with Approval:**
-```bash
-python scripts/cli.py solve https://github.com/owner/repo --issue 42
-# Shows confidence score, diff preview, asks for approval
-```
+## What it can fix
 
-**Auto-Approve (CI mode):**
-```bash
-python scripts/cli.py solve https://github.com/owner/repo --issue 42 --no-confirm
-```
+OpenFix handles top-level functions that take and return JSON values, use only the standard library, and have `unittest` tests. The bug must produce a wrong return value. A function that raises an exception is reported as inconclusive.
 
-**Check Status:**
-```bash
-python scripts/cli.py status
-```
+A passing example does not prove a fix is right. In our own scripted evaluation, one incomplete fix passed its example and then failed a hidden check. Read the example and both diffs before you approve.
 
-### GitHub Action
+## What has been tested
 
-Add `.github/workflows/openfix.yml`:
+| Area | Tested how |
+|---|---|
+| Sandbox, evidence, approval, audit | Real sandboxed runs on an Apple Silicon Mac |
+| Replay with a separate supervisor | Real runs through WebAssembly on the same Mac |
+| Replay in a gVisor container | Fake Docker only. It needs a Linux host, and a manual CI job is ready to run |
+| GitHub App and DeepSeek | Mocked HTTP only. No live requests or paid calls |
+| Fix quality with a real model | Not measured. [The evaluation](docs/evaluation.md) uses scripted fixes |
 
-```yaml
-name: OpenFix
-on:
-  issues:
-    types: [labeled]
+## Guides
 
-jobs:
-  fix:
-    if: contains(github.event.issue.labels.*.name, 'openfix')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-      - uses: CodeRustyPro/openfix-action@v1
-        with:
-          gemini-api-key: \${{ secrets.GEMINI_API_KEY }}
-          github-token: \${{ secrets.GITHUB_TOKEN }}
-```
+- [Connect a pilot repository](docs/pilot.md)
+- [Replay evidence on another machine](docs/replay.md)
+- [Evaluation method and results](docs/evaluation.md)
+- [Architecture](OPENFIX_ARCHITECTURE.md)
+- [Why v1 was designed this way](docs/openfix-v1-decision.md)
+- [Contributing](CONTRIBUTING.md)
 
-Label any issue with `openfix` and the bot automatically generates a fix!
-
----
-
-## 🔧 Configuration
-
-### Environment Variables
-
-- `GEMINI_API_KEY` - **Required** for AI patch generation
-- `GITHUB_TOKEN` - **Required** for PR creation, optional for read-only operations
-
-### Config File
-
-Edit `config/config.yml`:
-
-```yaml
-llm:
-  model: "gemini-2.0-flash-exp"
-  temperature: 0.3
-  max_retries: 2
-
-validation:
-  enabled: true
-  timeout: 300
-
-patch:
-  max_files: 5
-  confidence_threshold: 60
-```
-
----
-
-## 📊 Confidence Scoring
-
-OpenFix calculates a 0-100 confidence score for each patch:
-
-| Score | Risk | Recommendation |
-|-------|------|----------------|
-| 75-100 | Low | High confidence - Consider auto-merge |
-| 50-74 | Medium | Review recommended |
-| 0-49 | High | Manual review required |
-
-**Scoring Factors:**
-- Triage Priority (25%)
-- Issue Complexity (20%)
-- Validation Results (35%) 
-- Repair Iterations (20%)
-
----
-
-## 🧪 Testing
-
-### Sandbox Testing
-
-```bash
-# Create test repository
-python scripts/setup_sandbox.py
-
-# Follow instructions to create GitHub repo
-# Then test OpenFix on it
-```
-
-### Run Tests
-
-```bash
-# Unit tests
-pytest tests/unit/
-
-# Full test suite
-pytest tests/ -v --cov=.
-```
-
----
-
-## 🛡️ Safety Features
-
-- ✅ **Draft PRs Only** - Never auto-merges
-- ✅ **AI Disclosure** - Clear attribution in every PR
-- ✅ **Review Checklist** - Ensures human oversight
-- ✅ **Risk Labeling** - High-risk patches clearly marked
-- ✅ **Validation** - Automated testing before PR creation
-
----
-
-## 🏗️ Architecture
-
-```
-OpenFix Pipeline:
-┌─────────────┐
-│   Discover  │ → Scan repo for issues
-└──────┬──────┘
-       │
-┌──────▼──────┐
-│   Triage    │ → Filter & rank by suitability
-└──────┬──────┘
-       │
-┌──────▼──────┐
-│  Generate   │ → AI creates patch
-└──────┬──────┘
-       │
-┌──────▼──────┐
-│  Validate   │ → Run tests & checks
-└──────┬──────┘
-       │
-┌──────▼──────┐
-│   Repair    │ → Refine based on feedback
-└──────┬──────┘
-       │
-┌──────▼──────┐
-│ Create PR   │ → Draft PR with disclosure
-└─────────────┘
-```
-
----
-
-## 🤝 Contributing
-
-We welcome contributions! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
----
-
-## 📝 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
----
-
-## 🙏 Acknowledgments
-
-- Powered by [Google Gemini AI](https://ai.google.dev/)
-- Built with [PyGithub](https://github.com/PyGithub/PyGithub)
-- UI by [Rich](https://github.com/Textualize/rich)
-
----
-
-## 📧 Support
-
-- **Issues**: [GitHub Issues](https://github.com/CodeRustyPro/openfix/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/CodeRustyPro/openfix/discussions)
-- **Email**: devshah3@illinois.edu
-
----
-
-**Made with ❤️ by CodeRustyPro**
+MIT licensed. See [LICENSE](LICENSE).

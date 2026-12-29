@@ -5,6 +5,28 @@ All notable changes to OpenFix will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0a1] - Unreleased
+
+A rebuild around evidence a maintainer can check. It replaces the v0 pipeline and is not compatible with it. [The decision record](docs/openfix-v1-decision.md) explains why.
+
+### Added
+- Reproduction before repair, with a frozen test generated from the model's example
+- WebAssembly sandbox for all repository code
+- Signed evidence bundles and `openfix verify` to replay them
+- `openfix-replay`, a Go supervisor for replaying on another machine, with an optional gVisor container that has not been run live yet
+- Approval tied to one exact bundle, and a signed history for every run
+- GitHub App intake and draft publishing for one consenting repository, tested against mocked HTTP
+- DeepSeek adapter with spending limits enforced before each call, tested against mocked HTTP
+- Local demo, paired evaluation and refusal checks
+
+### Removed
+- Issue discovery, confidence scores, scheduled automation and the Gemini client
+- The previous scripts, Docker harness and configuration files
+- The historical run database from the repository
+
+### Deferred
+- Other languages, a web dashboard, chat integrations and automatic merging
+
 ## [0.1.0] - 2025-11-27
 
 ### Added
@@ -39,14 +61,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Draft-only PR creation (no auto-merge)
 - Token validation before operations
 - No hardcoded secrets
-
----
-
-## [Unreleased]
-
-### Planned for v0.2.0
-- Multi-language support (JavaScript, Go, Rust)
-- Enhanced validation (static analysis, security scanning)
-- Learning system with outcome tracking
-- Web dashboard for monitoring
-- Slack/Discord/Email integrations
