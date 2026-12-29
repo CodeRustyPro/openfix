@@ -217,3 +217,30 @@ def test_calls_that_never_repeat_stop_as_inconclusive(tmp_path, worker):
     )
     run, _ = solve(tmp_path, worker, task, FIXED_PRICE)
     assert run.phase == Phase.INCONCLUSIVE
+
+
+def test_only_the_old_run_sees_the_fix_and_the_tests_together(check, monkeypatch):
+    # The isolation claim rests on this. It passes today and must keep passing.
+    actual = Sandbox._run
+
+    def guarded(self, files, request):
+        together = files.get("subject.py") == FIXED_PRICE and any(
+            path.startswith("tests/") for path in files
+        )
+        assert not together or set(request) == {"paths"}
+        return actual(self, files, request)
+
+    monkeypatch.setattr(Sandbox, "_run", guarded)
+    check(make_task(PRICE, "self.assertEqual(price(120), 108)"), FIXED_PRICE)
+
+
+def test_a_test_may_change_an_answer_without_affecting_the_next_call(check):
+    source = "def tags(count):\n    return ['a'] * count if count > 1 else []\n"
+    task = make_task(
+        source,
+        "first = tags(2)\nfirst.append('b')\nself.assertEqual(tags(2), ['a', 'a'])",
+        function="tags",
+        args=[1],
+        expected=["a"],
+    )
+    check(task, source.replace("> 1", "> 0"))
