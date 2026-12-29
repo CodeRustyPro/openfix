@@ -1,0 +1,52 @@
+{
+  "id": "destiny-evidence__data-extraction-evaluation-toolkit-449",
+  "source": "https://github.com/destiny-evidence/data-extraction-evaluation-toolkit/pull/449, from Harbor ibragim-badertdinov/swe-rebench-11-2026 1.0.0",
+  "license": "Apache-2.0",
+  "base_image": "swerebenchv2/destiny-evidence__data-extraction-evaluation-toolkit-449@sha256:4460be826195a9b3b684d85c66c1eaf80071e26022eac7575411c7354a1d3a33",
+  "base_commit": "9d93cddd0b7a86497dbdd41c5b04149ae084319d",
+  "issue": "clevercsv fails to detect dialect on large csv files with lots of punctuation\n## Expected behavior\n\ngold standard annotation data is parsed normally\n",
+  "test_command": [
+    "bash",
+    "-c",
+    "env -u LD_LIBRARY_PATH AZURE_API_KEY=DUMMY_SECRET AZURE_API_BASE=https://dummy.secret TZ=UTC .venv/bin/python -m pytest tests/unit/test_csv_annotation_converter.py --color=no --record-mode=none -v --junitxml=/tmp/rebench-test-results.xml; status=$?; cat /tmp/rebench-test-results.xml 2>/dev/null || true; exit $status"
+  ],
+  "fail_to_pass": [
+    "tests.unit.test_csv_annotation_converter test_loads_comma_csv_with_exotic_punctuation",
+    "tests.unit.test_csv_annotation_converter test_loads_semicolon_csv_with_exotic_punctuation"
+  ],
+  "pass_to_pass": [
+    "tests.unit.test_csv_annotation_converter test_all_int",
+    "tests.unit.test_csv_annotation_converter test_all_none_raises",
+    "tests.unit.test_csv_annotation_converter test_all_str",
+    "tests.unit.test_csv_annotation_converter test_attribute_id_to_label_mapping",
+    "tests.unit.test_csv_annotation_converter test_bool",
+    "tests.unit.test_csv_annotation_converter test_duplicate_columns_raises",
+    "tests.unit.test_csv_annotation_converter test_empty_returns_none",
+    "tests.unit.test_csv_annotation_converter test_empty_string_returns_empty",
+    "tests.unit.test_csv_annotation_converter test_finds_duplicate",
+    "tests.unit.test_csv_annotation_converter test_float",
+    "tests.unit.test_csv_annotation_converter test_headers_normalized_to_lowercase",
+    "tests.unit.test_csv_annotation_converter test_incompatible_types_raises",
+    "tests.unit.test_csv_annotation_converter test_inferred_attribute_types",
+    "tests.unit.test_csv_annotation_converter test_infers_integer_attribute",
+    "tests.unit.test_csv_annotation_converter test_int",
+    "tests.unit.test_csv_annotation_converter test_int_and_float_resolves_float",
+    "tests.unit.test_csv_annotation_converter test_invalid_reference_field_key_raises",
+    "tests.unit.test_csv_annotation_converter test_loads_pipe_delimited_csv",
+    "tests.unit.test_csv_annotation_converter test_loads_quoted_fields_with_embedded_delimiter",
+    "tests.unit.test_csv_annotation_converter test_loads_semicolon_delimited_csv",
+    "tests.unit.test_csv_annotation_converter test_loads_tab_delimited_csv",
+    "tests.unit.test_csv_annotation_converter test_loads_valid_csv",
+    "tests.unit.test_csv_annotation_converter test_missing_required_column_raises",
+    "tests.unit.test_csv_annotation_converter test_multiple_authors_positions",
+    "tests.unit.test_csv_annotation_converter test_no_duplicates",
+    "tests.unit.test_csv_annotation_converter test_produces_expected_counts",
+    "tests.unit.test_csv_annotation_converter test_reference_fields_excluded_from_attributes",
+    "tests.unit.test_csv_annotation_converter test_short_rows_padded_with_empty_strings",
+    "tests.unit.test_csv_annotation_converter test_single_author",
+    "tests.unit.test_csv_annotation_converter test_str",
+    "tests.unit.test_csv_annotation_converter test_unknown_attribute_field_raises"
+  ],
+  "test_patch": "diff --git a/tests/unit/test_csv_annotation_converter.py b/tests/unit/test_csv_annotation_converter.py\nindex 12904f9..fc6e30b 100644\n--- a/tests/unit/test_csv_annotation_converter.py\n+++ b/tests/unit/test_csv_annotation_converter.py\n@@ -228,6 +228,66 @@ def test_short_rows_padded_with_empty_strings(converter, mocker):\n     assert rows[0][\"about_adaptation\"] == \"\"\n \n \n+def _assert_exotic_rows(colnames, rows, abstracts):\n+    assert set(colnames) == {\"name\", \"document_id\", \"abstract\", \"num_patients\"}\n+    assert [row[\"document_id\"] for row in rows] == [\"1\", \"2\", \"3\"]\n+    assert [row[\"name\"] for row in rows] == [\"Study A\", \"Study B\", \"Study C\"]\n+    assert [row[\"abstract\"] for row in rows] == abstracts\n+    assert [row[\"num_patients\"] for row in rows] == [\"42\", \"70\", \"15\"]\n+\n+\n+def test_loads_comma_csv_with_exotic_punctuation(converter, tmp_path):\n+    \"\"\"\n+    Comma CSV whose fields contain exotic punctuation (e.g. '†', '‰') loads.\n+\n+    clevercsv treats any Unicode \"Po\" character as a candidate escape character,\n+    so two distinct ones appearing before a delimiter spawn phantom escape-char\n+    dialects that tie for the top score and make dialect sniffing return None.\n+    The converter must still load ordinary comma-separated files.\n+    Regression test for the dialect-detection failure seen on real exports.\n+    \"\"\"\n+    content = (\n+        \"name,document_id,abstract,num_patients\\n\"\n+        '\"Study A\",1,\"Smith†, Jones‰, et al.; results improved.\",42\\n'\n+        '\"Study B\",2,\"Cohort†, baseline‰, 12-month follow-up.\",70\\n'\n+        '\"Study C\",3,\"Methods†, analysis‰, limitations noted.\",15\\n'\n+    )\n+    csv_path = tmp_path / \"exotic_comma.csv\"\n+    csv_path.write_text(content, encoding=\"utf-8\")\n+    colnames, _, _, rows = converter.load_csv(str(csv_path))\n+    _assert_exotic_rows(\n+        colnames,\n+        rows,\n+        [\n+            \"Smith†, Jones‰, et al.; results improved.\",\n+            \"Cohort†, baseline‰, 12-month follow-up.\",\n+            \"Methods†, analysis‰, limitations noted.\",\n+        ],\n+    )\n+\n+\n+def test_loads_semicolon_csv_with_exotic_punctuation(converter, tmp_path):\n+    \"\"\"Nonstandard csv containing exotic punctuation also loads.\"\"\"\n+    content = (\n+        \"name;document_id;abstract;num_patients\\n\"\n+        '\"Study A\";1;\"Smith†; Jones‰; et al.; results improved.\";42\\n'\n+        '\"Study B\";2;\"Cohort†; baseline‰; 12-month follow-up.\";70\\n'\n+        '\"Study C\";3;\"Methods†; analysis‰; limitations noted.\";15\\n'\n+    )\n+    csv_path = tmp_path / \"exotic_semicolon.csv\"\n+    csv_path.write_text(content, encoding=\"utf-8\")\n+    colnames, _, _, rows = converter.load_csv(str(csv_path))\n+    _assert_exotic_rows(\n+        colnames,\n+        rows,\n+        [\n+            \"Smith†; Jones‰; et al.; results improved.\",\n+            \"Cohort†; baseline‰; 12-month follow-up.\",\n+            \"Methods†; analysis‰; limitations noted.\",\n+        ],\n+    )\n+\n+\n # --- build_attributes ---\n def test_infers_integer_attribute(converter):\n     \"\"\"Integer column inferred and attribute built correctly.\"\"\"\n",
+  "fix": "diff --git a/deet/processors/csv_annotation_converter.py b/deet/processors/csv_annotation_converter.py\nindex e52ee4ee..044451a9 100644\n--- a/deet/processors/csv_annotation_converter.py\n+++ b/deet/processors/csv_annotation_converter.py\n@@ -2,6 +2,7 @@\n \n import csv\n import io\n+import re\n from collections import defaultdict\n from pathlib import Path\n from typing import Any\n@@ -81,6 +82,43 @@ class CSVParserConfig(BaseModel):\n     auto_assign_reference_fields: Boolean = True\n \n \n+def _csv_shape_ok(all_rows: list[list[str]], min_cols: int = 2) -> bool:\n+    \"\"\"Check if parsed csv has a sensible shape.\"\"\"\n+    if not all_rows:\n+        return False\n+    n = len(all_rows[0])\n+    return n > min_cols and all(len(r) == n for r in all_rows)\n+\n+\n+def _sniff_and_load_csv(raw_text: str, path: Path) -> list[list[str]]:\n+    \"\"\"Sniff csv dialect and return parsed csv rows.\"\"\"\n+    ascii_text = re.sub(r\"[^\\x00-\\x7F]\", \"\", raw_text)\n+    dialect = clevercsv.Sniffer().sniff(ascii_text, verbose=False)\n+    if dialect is None:\n+        msg = f\"can't detect dialect for {path.name}\"\n+        raise UnsupportedCsvDialectError(msg)\n+\n+    quotechar = dialect.quotechar or '\"'\n+    escapechar = dialect.escapechar or None\n+    delimiter = dialect.delimiter or \",\"\n+\n+    logger.info(\n+        f\"Detected CSV dialect for {path.name!r}: \"\n+        f\"delimiter={delimiter!r}, \"\n+        f\"quotechar={quotechar!r}, \"\n+        f\"escapechar={escapechar!r}\"\n+    )\n+\n+    rows_iter = csv.reader(\n+        io.StringIO(raw_text, newline=\"\"),\n+        delimiter=delimiter,\n+        quotechar=quotechar,\n+        escapechar=escapechar,\n+        doublequote=True,\n+    )\n+    return list(rows_iter)\n+\n+\n class CSVAnnotationConverter(AnnotationConverter):\n     \"\"\"\n     A class to convert raw CSV (e.g. Covidence) annotations\n@@ -484,31 +522,12 @@ def load_csv(  # noqa: PLR0912, PLR0915 - TO DO: let's break this up!!\n         with path.open(newline=\"\", encoding=\"utf-8-sig\") as f:\n             raw_text = f.read()\n \n-        # dialect detection\n-        dialect = clevercsv.Sniffer().sniff(raw_text, verbose=False)\n-        if dialect is None:\n-            msg = f\"can't detect dialect for {path.name}\"\n-            raise UnsupportedCsvDialectError(msg)\n+        all_rows = list(csv.reader(io.StringIO(raw_text)))\n \n-        quotechar = dialect.quotechar or '\"'\n-        escapechar = dialect.escapechar or None\n-        delimiter = dialect.delimiter or \",\"\n-\n-        logger.info(\n-            f\"Detected CSV dialect for {file_path!r}: \"\n-            f\"delimiter={delimiter!r}, \"\n-            f\"quotechar={quotechar!r}, \"\n-            f\"escapechar={escapechar!r}\"\n-        )\n-\n-        rows_iter = csv.reader(\n-            io.StringIO(raw_text, newline=\"\"),\n-            delimiter=delimiter,\n-            quotechar=quotechar,\n-            escapechar=escapechar,\n-            doublequote=True,\n-        )\n-        all_rows = list(rows_iter)\n+        if _csv_shape_ok(all_rows):\n+            logger.info(\"CSV parsed with standard dialect\")\n+        else:\n+            all_rows = _sniff_and_load_csv(raw_text=raw_text, path=path)\n \n         if not all_rows:\n             msg = f\"CSV file {file_path!r} appears to be empty.\"\n"
+}

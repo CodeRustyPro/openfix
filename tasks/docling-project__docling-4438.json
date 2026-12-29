@@ -1,0 +1,53 @@
+{
+  "id": "docling-project__docling-4438",
+  "source": "https://github.com/docling-project/docling/pull/4438, from Harbor ibragim-badertdinov/swe-rebench-11-2026 1.0.0",
+  "license": "MIT",
+  "base_image": "swerebenchv2/docling-project__docling-4438@sha256:10ec9db211c99aca340581c57017c40d4d79d06401cd8a133b6272fb475f0345",
+  "base_commit": "90234a71b16785d08fd2f46ec62668dd2396db76",
+  "issue": "Reading order: numbered list placed before section headings that are physically above it\nOn a PDF page with a numbered list, a heading break, some prose, another heading, a second numbered list, docling's reading-order model moves the second numbered list (plus its intro line and footnote) up to right after the first list — skipping past several section headings and paragraphs that are physically above it on the page.\n",
+  "test_command": [
+    "bash",
+    "-c",
+    "cd /project && env -u LD_LIBRARY_PATH uv run --no-sync pytest -v --color=no -p no:cacheprovider --junitxml=/tmp/rebench-test-results.xml tests/test_reading_order.py; status=$?; cat /tmp/rebench-test-results.xml 2>/dev/null || true; exit $status"
+  ],
+  "fail_to_pass": [
+    "tests.test_reading_order test_heads_separated_by_full_width_text_are_read_top_down"
+  ],
+  "pass_to_pass": [
+    "tests.test_reading_order test_all_ambiguous_captions_are_assigned",
+    "tests.test_reading_order test_build_page_separators_aborts_on_exhausted_time_budget",
+    "tests.test_reading_order test_build_page_separators_joins_fragmented_rule",
+    "tests.test_reading_order test_build_page_separators_joins_short_horizontal_fragments",
+    "tests.test_reading_order test_build_page_separators_joins_short_vertical_fragments",
+    "tests.test_reading_order test_build_page_separators_merges_fragments_below_candidate_cap",
+    "tests.test_reading_order test_build_page_separators_merges_until_no_rules_overlap",
+    "tests.test_reading_order test_build_page_separators_merges_visible_rules_and_rejects_text_crossing",
+    "tests.test_reading_order test_build_page_separators_rejects_graphic_frame_and_one_sided_rules",
+    "tests.test_reading_order test_build_page_separators_rejects_rule_through_graphic",
+    "tests.test_reading_order test_build_page_separators_skips_degenerate_candidate_counts",
+    "tests.test_reading_order test_caption_above_each_graphic_pairs_both",
+    "tests.test_reading_order test_caption_between_two_pictures_binds_to_the_nearer_one",
+    "tests.test_reading_order test_caption_binds_below_when_the_graphic_below_is_nearer",
+    "tests.test_reading_order test_caption_binds_to_nearest_graphic",
+    "tests.test_reading_order test_caption_not_orphaned_in_two_column_figure",
+    "tests.test_reading_order test_consecutive_text_overlapping_slightly_stays_in_sequence",
+    "tests.test_reading_order test_dense_cluster_pairs_every_picture_with_its_caption",
+    "tests.test_reading_order test_graphics_continue_left_to_right_only_across_an_empty_gap",
+    "tests.test_reading_order test_heads_in_side_by_side_columns_keep_column_order",
+    "tests.test_reading_order test_horizontal_dilation_preserves_columns_at_graph_branches",
+    "tests.test_reading_order test_horizontal_separator_finishes_columns_in_spatial_order",
+    "tests.test_reading_order test_horizontal_separator_finishes_sidecar_before_next_band",
+    "tests.test_reading_order test_horizontal_separator_finishes_upper_band_before_lower_columns",
+    "tests.test_reading_order test_horizontal_separator_is_not_a_dilation_anchor",
+    "tests.test_reading_order test_one_sided_caption_does_not_orphan_middle_caption",
+    "tests.test_reading_order test_page13_cluster_pairs_each_picture_with_its_caption",
+    "tests.test_reading_order test_page1_caption_pairs_with_adjacent_picture_not_earlier_table",
+    "tests.test_reading_order test_reading_order_near_boundary_clusters",
+    "tests.test_reading_order test_single_ambiguous_caption_is_assigned",
+    "tests.test_reading_order test_upward_walk_stops_on_up_map_cycle",
+    "tests.test_reading_order test_vertical_separator_blocks_left_to_right_link",
+    "tests.test_reading_order test_vertical_separator_clamps_horizontal_dilation"
+  ],
+  "test_patch": "diff --git a/tests/test_reading_order.py b/tests/test_reading_order.py\nindex 26962bd..e069274 100644\n--- a/tests/test_reading_order.py\n+++ b/tests/test_reading_order.py\n@@ -554,6 +554,49 @@ def test_caption_between_two_pictures_binds_to_the_nearer_one():\n     assert result == {2: [1]}\n \n \n+def _predicted_cids(elements: List[PageElement]) -> List[int]:\n+    return [\n+        e.cid\n+        for e in ReadingOrderPredictor().predict_reading_order(page_elements=elements)\n+    ]\n+\n+\n+def test_heads_separated_by_full_width_text_are_read_top_down():\n+    # Issue #4433, page 4 of OJ L 2025/492. The short \"HAS ADOPTED\" line cuts the\n+    # list off from the centred \"CHAPTER I\", and the centred \"Definitions\" never\n+    # reaches the short intro line below it, so both start chains of their own.\n+    # Ordered by left edge alone, the intro line and its list came before\n+    # CHAPTER I, although the body text between the two spans both.\n+    # As on the page, more centred headings follow CHAPTER I before the body\n+    # text, so only the spanning text can order the two heads.\n+    elements = [\n+        _box(0, DocItemLabel.LIST_ITEM, 561.8, 570.1, l=67.4, r=482.7),\n+        _box(1, DocItemLabel.TEXT, 521.4, 528.8, l=67.4, r=194.5),\n+        _box(2, DocItemLabel.SECTION_HEADER, 480.9, 488.4, l=278.0, r=317.3),\n+        _box(3, DocItemLabel.SECTION_HEADER, 405.6, 414.2, l=285.4, r=309.8),\n+        _box(4, DocItemLabel.TEXT, 322.0, 387.9, l=67.4, r=529.9),\n+        _box(5, DocItemLabel.SECTION_HEADER, 263.5, 272.1, l=274.6, r=320.7),\n+        _box(6, DocItemLabel.TEXT, 237.4, 245.8, l=67.4, r=202.0),\n+        _box(7, DocItemLabel.LIST_ITEM, 190.4, 219.7, l=67.4, r=529.9),\n+    ]\n+\n+    assert _predicted_cids(elements) == [0, 1, 2, 3, 4, 5, 6, 7]\n+\n+\n+def test_heads_in_side_by_side_columns_keep_column_order():\n+    # Two genuine columns, each with two blocks, that share the vertical band\n+    # 450-690. The right column's heading starts higher than the left column, but\n+    # the columns are read one after the other: left column top-down, then right.\n+    elements = [\n+        _box(0, DocItemLabel.SECTION_HEADER, 700.0, 720.0, l=320.0, r=560.0),\n+        _box(1, DocItemLabel.TEXT, 450.0, 680.0, l=320.0, r=560.0),\n+        _box(2, DocItemLabel.TEXT, 560.0, 690.0, l=50.0, r=290.0),\n+        _box(3, DocItemLabel.TEXT, 300.0, 540.0, l=50.0, r=290.0),\n+    ]\n+\n+    assert _predicted_cids(elements) == [2, 3, 0, 1]\n+\n+\n \"\"\"\n def test_readingorder_multipage():\n \n",
+  "fix": "diff --git a/docling/models/postprocessing/reading_order_rb.py b/docling/models/postprocessing/reading_order_rb.py\nindex e08a290235..a67770a2bd 100644\n--- a/docling/models/postprocessing/reading_order_rb.py\n+++ b/docling/models/postprocessing/reading_order_rb.py\n@@ -7,6 +7,7 @@\n import re\n import time\n from dataclasses import dataclass, field\n+from functools import cmp_to_key\n from itertools import islice, takewhile\n from typing import ClassVar, Dict, Iterable, List, Literal, Set, Tuple\n \n@@ -1101,8 +1102,21 @@ def _find_heads(\n             print(f\"{l}\\t{str(elem)}\")\n         \"\"\"\n \n-        # this will invoke __lt__ from PageElements\n-        head_page_elems = sorted(head_page_elems)\n+        if _RTREE_IMPORT_ERROR is not None:\n+            raise ImportError(_INSTALL_HINT) from _RTREE_IMPORT_ERROR\n+        spatial_idx = rtree_index.Index()\n+        for i, pelem in enumerate(page_elems):\n+            spatial_idx.insert(i, (pelem.l, pelem.b, pelem.r, pelem.t))\n+\n+        def compare(lhs: ReadingOrderNode, rhs: ReadingOrderNode) -> int:\n+            if self._is_separated_above(spatial_idx, page_elems, lhs, rhs):\n+                return -1\n+            if self._is_separated_above(spatial_idx, page_elems, rhs, lhs):\n+                return 1\n+            # this will invoke __lt__ from PageElements\n+            return -1 if lhs < rhs else 1\n+\n+        head_page_elems = sorted(head_page_elems, key=cmp_to_key(compare))\n \n         \"\"\"\n         print(\"after sorting the heads: \")\n@@ -1114,6 +1128,42 @@ def _find_heads(\n         for item in head_page_elems:\n             state.heads.append(state.h2i_map[item.cid])\n \n+    @staticmethod\n+    def _is_separated_above(\n+        spatial_idx: \"rtree_index.Index\",\n+        page_elems: List[ReadingOrderNode],\n+        upper: ReadingOrderNode,\n+        lower: ReadingOrderNode,\n+    ) -> bool:\n+        \"\"\"\n+        Whether `upper` must be read before `lower` although the two do not\n+        share a column: some element lies between them and spans both, so they\n+        sit in successive bands of the page rather than in side-by-side columns.\n+        \"\"\"\n+        if upper.overlaps_horizontally(lower) or not upper.is_strictly_above(lower):\n+            return False\n+\n+        y_min, y_max = sorted((lower.t, upper.b))\n+        query_bbox = (\n+            min(upper.l, lower.l),\n+            y_min,\n+            max(upper.r, lower.r),\n+            y_max,\n+        )\n+        for w in spatial_idx.intersection(query_bbox):\n+            pelem_w = page_elems[w]\n+            if pelem_w.cid in (upper.cid, lower.cid):\n+                continue\n+            if (\n+                upper.is_strictly_above(pelem_w)\n+                and pelem_w.is_strictly_above(lower)\n+                and pelem_w.overlaps_horizontally(upper)\n+                and pelem_w.overlaps_horizontally(lower)\n+            ):\n+                return True\n+\n+        return False\n+\n     def _sort_ud_maps(\n         self, provs: List[ReadingOrderNode], state: _ReadingOrderPredictorState\n     ) -> None:\n"
+}
