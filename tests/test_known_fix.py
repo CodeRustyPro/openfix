@@ -1,10 +1,12 @@
+import json
 import os
 import re
 from pathlib import Path
 
 import pytest
 
-from openfix.container import Container
+from openfix import known_fix
+from openfix.container import Completed, Container
 from openfix.domain import Refused
 from openfix.known_fix import Task, check_image, problems, statuses
 
@@ -66,6 +68,36 @@ def test_every_listed_test_must_behave_as_expected():
         "after the fix, old should be PASSED but was ERROR"
     ]
     assert len(problems("after", {}, expected)) == 2
+
+
+def test_unfinished_junit_case_does_not_count_as_a_pass():
+    output = """<testsuite><testcase classname="pkg" name="first" />
+<testcase classname="pkg" name="second">"""
+    assert statuses(output) == {"pkg first": "PASSED"}
+
+
+@pytest.mark.parametrize("baseline", [None, "SKIPPED", "ERROR", "PASSED", "FAILED"])
+def test_known_fix_requires_observed_target_failures(monkeypatch, tmp_path, baseline):
+    path = next(p for p in TASKS if p.stem == "music-assistant__server-6213")
+    task = Task.model_validate_json(path.read_bytes())
+    monkeypatch.setattr(
+        "sys.argv",
+        ["known_fix", str(path), "--supervisor", "s", "--image", "i", "--out", str(tmp_path)],
+    )
+
+    def run_tests(supervisor, image, task, fix):
+        status = "PASSED" if fix else baseline
+        if not status:
+            return Completed(127, False, "pytest not found", 0)
+        output = "short test summary info\n" + "".join(
+            f"{status} {test}\n" for test in task.fail_to_pass
+        )
+        return Completed(int(status == "FAILED"), False, output, 0)
+
+    monkeypatch.setattr(known_fix, "run_tests", run_tests)
+    assert known_fix.main() == (baseline != "FAILED")
+    record = json.loads((tmp_path / "result.json").read_text())
+    assert len(record["problems"]) == (0 if baseline == "FAILED" else len(task.fail_to_pass))
 
 
 @pytest.fixture

@@ -42,7 +42,11 @@ def _case(attributes: str, body: str) -> tuple[str, str]:
 def statuses(output: str) -> dict[str, str]:
     """Read JUnit XML if the command printed it, or else the summary `pytest -rA` prints last."""
     if cases := CASE.findall(output):
-        return dict(_case(attributes, body) for attributes, body in cases)
+        return dict(
+            _case(attributes, body)
+            for attributes, body in cases
+            if attributes.endswith("/") or "</testcase>" in body
+        )
     _, header, summary = output.rpartition("short test summary info")
     found = {}
     for line in summary.splitlines() if header else []:
@@ -116,12 +120,8 @@ def main() -> int:
         results[when] = statuses(done.output)
         print(f"===== {when} the known fix: exit {done.exit_code}, {done.seconds:.1f}s")
         print(done.output, flush=True)
-    wrong = problems("before", results["before"], dict.fromkeys(task.pass_to_pass, "PASSED"))
-    wrong += [
-        f"before the fix, {test} should not pass"
-        for test in task.fail_to_pass
-        if results["before"].get(test) == "PASSED"
-    ]
+    broken = task.fixed | dict.fromkeys(task.fail_to_pass, "FAILED")
+    wrong = problems("before", results["before"], broken)
     wrong += problems("after", results["after"], task.fixed)
     record = {
         "task": task.id,
