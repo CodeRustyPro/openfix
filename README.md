@@ -1,6 +1,6 @@
 # OpenFix
 
-OpenFix is an experimental Python bug fixer. On `v1-rebuild`, an agent works on an issue in a real repository inside gVisor. A fresh container grades the saved diff against tests the agent never saw. You can inspect the conversation, patch, and test results.
+OpenFix is an experimental Python bug fixer. On `v1-rebuild`, an agent works on an issue in a real repository inside gVisor. It can run the repository's existing tests. A fresh container adds the withheld tests and grades the saved diff against the task's list of tests. You can inspect the conversation, patch, and test results.
 
 The [five pilot tasks](tasks/README.md) have passed their known-fix checks. We have yet to measure DeepSeek on those issues. Signed bundles and draft pull requests are still limited to the separate WebAssembly demo. See the [roadmap](docs/ROADMAP.md).
 
