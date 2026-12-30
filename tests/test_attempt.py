@@ -9,7 +9,7 @@ from openfix import attempt, known_fix
 from openfix.container import Completed
 from openfix.domain import Refused
 from openfix.known_fix import Task
-from openfix.model import DeepSeek, ModelError
+from openfix.model import DeepSeek, FreeChat, ModelError
 
 BASE = "a" * 40
 TASK = Task(
@@ -208,19 +208,39 @@ def test_solving_needs_consent_to_pay(monkeypatch, tmp_path):
         attempt.main()
 
 
+def test_free_and_paid_are_mutually_exclusive(monkeypatch, tmp_path):
+    options = ["--image", "i", "--supervisor", "s", "--out", str(tmp_path)]
+    monkeypatch.setattr(
+        "sys.argv",
+        ["attempt", "solve", "task.json", *options, "--free", "nemotron", "--allow-paid"],
+    )
+    with pytest.raises(SystemExit) as error:
+        attempt.main()
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize("mode", ["--allow-paid", "deepseek", "nemotron"])
 def test_solve_cli_runs_the_loop_through_the_budgeted_chat_adapter(
-    containers, monkeypatch, tmp_path
+    containers, monkeypatch, tmp_path, mode
 ):
     requests = []
     replies = iter(["```bash\ngit status\n```", "DONE"])
 
     def respond(request):
-        requests.append(json.loads(request.content)["messages"])
+        body = json.loads(request.content)
+        requests.append(body["messages"])
+        if mode != "--allow-paid":
+            assert "authorization" not in request.headers
+            assert body["model"] == (
+                "nvidia/nemotron-3.5-super-vl:free"
+                if mode == "nemotron"
+                else "DeepSeek-V4.1-Flash-1017"
+            )
         message = {"role": "assistant", "content": next(replies)}
         return httpx.Response(
             200,
             json={
-                "model": "deepseek-flash",
+                "model": body["model"],
                 "choices": [{"finish_reason": "stop", "message": message}],
                 "usage": {
                     "prompt_tokens": 100,
@@ -228,28 +248,38 @@ def test_solve_cli_runs_the_loop_through_the_budgeted_chat_adapter(
                     "prompt_cache_miss_tokens": 100,
                     "completion_tokens": 20,
                     "total_tokens": 120,
+                    "cost": 0,
+                    "is_byok": False,
+                    "prompt_tokens_details": {"cached_tokens": 0},
                 },
             },
         )
 
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
-    provider = DeepSeek("unused", transport=httpx.MockTransport(respond))
-    monkeypatch.setattr(attempt, "DeepSeek", lambda _: provider)
+    transport = httpx.MockTransport(respond)
+    if mode != "--allow-paid":
+        monkeypatch.setattr(attempt, "DeepSeek", lambda *_: pytest.fail("paid provider invoked"))
+        monkeypatch.setattr(attempt, "FreeChat", lambda name: FreeChat(name, transport=transport))
+        monkeypatch.setattr("time.sleep", lambda _: None)
+    else:
+        monkeypatch.setattr(attempt, "DeepSeek", lambda _: DeepSeek("unused", transport=transport))
     path = tmp_path / "task.json"
     path.write_text(TASK.model_dump_json())
     out = tmp_path / "out"
     options = ["--image", "i", "--supervisor", "s", "--out", str(out)]
     ledger = ["--ledger", str(tmp_path / "ledger")]
-    monkeypatch.setattr(
-        "sys.argv", ["attempt", "solve", str(path), *options, *ledger, "--allow-paid"]
-    )
+    flags = [mode] if mode == "--allow-paid" else ["--free", mode]
+    monkeypatch.setattr("sys.argv", ["attempt", "solve", str(path), *options, *ledger, *flags])
 
     assert attempt.main() == 0
     assert (("bash", "-c", "git status"), "") in containers.opened[0].calls
     assert requests[0][-1]["content"] == TASK.issue and "SECRET" not in json.dumps(requests)
     assert "exit 0" in requests[1][-1]["content"]
     assert json.loads((out / "history.json").read_text())[-1]["content"] == "DONE"
-    assert [row["status"] for row in json.loads((out / "usage.json").read_text())] == ["ok", "ok"]
+    usage = json.loads((out / "usage.json").read_text())
+    assert [row["status"] for row in usage] == ["ok", "ok"]
+    if mode != "--allow-paid":
+        assert all(row["cost_usd"] == row["reserved_usd"] == "0" for row in usage)
 
 
 @pytest.mark.parametrize("only_the_test_file", [False, True])

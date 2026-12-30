@@ -2,14 +2,16 @@
 
 import json
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Literal, Protocol
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
+from pydantic import AliasPath, BaseModel, ConfigDict, Field, JsonValue, SecretStr
 
 from .model_budget import BudgetExceeded as BudgetExceeded
 from .model_budget import Ledger, ModelError, Quote, Usage, usage_for
@@ -162,6 +164,16 @@ def _quote(limit: int) -> Quote:
     return Quote("deepseek", "deepseek-flash", _CONTEXT, limit, _CONTEXT * _MISS + limit * _OUTPUT)
 
 
+def _response_json(response: httpx.Response) -> dict:
+    response.raise_for_status()
+    data = bytearray()
+    for chunk in response.iter_bytes():
+        data.extend(chunk)
+        if len(data) > 512 * 1024:
+            raise ValueError("Oversized response")
+    return _json(bytes(data))
+
+
 class DeepSeek:
     quote = _quote(_LIMIT)
     chat_quote = _quote(_CHAT_LIMIT)
@@ -205,20 +217,114 @@ class DeepSeek:
                 "POST", "https://api.deepseek.com/chat/completions", headers=headers, json=payload
             ) as response,
         ):
-            response.raise_for_status()
-            data = bytearray()
-            for chunk in response.iter_bytes():
-                data.extend(chunk)
-                if len(data) > 512 * 1024:
-                    raise ValueError("Oversized response")
-        obj = _json(bytes(data))
+            obj = _response_json(response)
         return Reply(_content(obj.get("choices")), _Bill.model_validate(obj).receipt(quote))
+
+
+class _FreeUsage(BaseModel, strict=True):
+    prompt_tokens: int = Field(gt=0)
+    cached_tokens: int = Field(
+        default=0, ge=0, validation_alias=AliasPath("prompt_tokens_details", "cached_tokens")
+    )
+    completion_tokens: int = Field(ge=0)
+    total_tokens: int
+    cost: float = Field(default=0, ge=0, le=0)
+    is_byok: bool = False
+
+    def receipt(self, quote: Quote) -> Usage:
+        if (
+            self.is_byok
+            or self.cached_tokens > self.prompt_tokens
+            or self.total_tokens != self.prompt_tokens + self.completion_tokens
+            or self.total_tokens > quote.max_input_tokens
+            or self.completion_tokens > quote.max_output_tokens
+        ):
+            raise ValueError("Inconsistent provider usage")
+        return Usage(
+            quote.model, None, self.prompt_tokens, self.cached_tokens, self.completion_tokens, 0
+        )
+
+
+def _retry_delay(response: httpx.Response, attempt: int) -> float | None:
+    if (
+        attempt >= 2
+        or response.status_code not in (429, 500, 502, 503, 504)
+        or response.headers.get("x-should-retry", "").lower() == "false"
+    ):
+        return None
+    value = response.headers.get("retry-after")
+    if value is None:
+        return 2**attempt
+    try:
+        delay = (
+            int(value)
+            if value.isdigit()
+            else parsedate_to_datetime(value).timestamp() - time.time()
+        )
+    except (ValueError, OverflowError, OSError):
+        return None
+    return max(0, delay) if delay <= 60 else None
+
+
+class FreeChat:
+    """Only public trial endpoints. No credentials or metered provider fallback."""
+
+    def __init__(self, name: str, *, transport: httpx.BaseTransport | None = None):
+        if name == "nemotron":
+            self._url = "https://ai-gateway.kilo.ai/api/v1/chat/completions"
+            self.chat_quote = Quote(
+                "kilo", "nvidia/nemotron-3.5-super-vl:free", 1_000_000, _CHAT_LIMIT, 0
+            )
+        elif name == "deepseek":
+            self._url = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions"
+            self.chat_quote = Quote(
+                "ovhcloud", "DeepSeek-V4.1-Flash-1017", 1_000_000, _CHAT_LIMIT, 0
+            )
+        else:
+            raise ModelError("Unknown free model")
+        self._next_request = 0.0
+        self._transport = transport
+
+    def chat(self, messages: list[dict[str, str]]) -> Reply:
+        quote = self.chat_quote
+        payload = {
+            "model": quote.model,
+            "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
+            "max_tokens": quote.max_output_tokens,
+            "stream": False,
+        }
+        with httpx.Client(
+            transport=self._transport,
+            trust_env=False,
+            follow_redirects=False,
+            timeout=httpx.Timeout(30, read=300),
+        ) as client:
+            attempt = 0
+            while True:
+                if quote.provider == "ovhcloud":
+                    # OVHcloud permits two anonymous requests per minute, including retries.
+                    if (wait := self._next_request - time.monotonic()) > 0:
+                        time.sleep(wait)
+                    self._next_request = time.monotonic() + 31
+                with client.stream("POST", self._url, json=payload) as response:
+                    delay = _retry_delay(response, attempt)
+                    if delay is None:
+                        obj = _response_json(response)
+                        break
+                time.sleep(delay)
+                attempt += 1
+        if obj.get("model") != quote.model:
+            raise ValueError("Unexpected model")
+        usage = _FreeUsage.model_validate(obj.get("usage"))
+        if quote.provider == "kilo" and "cost" not in usage.model_fields_set:
+            raise ValueError("Missing Kilo charge")
+        return Reply(_content(obj.get("choices")), usage.receipt(quote))
 
 
 class Gateway:
     def __init__(
         self,
-        provider: Provider,
+        provider: Provider | FreeChat,
         db: Path,
         run_id: str,
         budget_usd: Decimal,
@@ -237,7 +343,7 @@ class Gateway:
     def chat(self, messages: list[dict[str, str]]) -> str:
         """Return the reply as text. An empty reply, or one cut off at the limit, is an error."""
         provider = self._provider
-        if not isinstance(provider, DeepSeek):
+        if not isinstance(provider, (DeepSeek, FreeChat)):
             raise ModelError("This provider cannot chat")
         call_id, reply = self._call("chat", provider.chat_quote, lambda: provider.chat(messages))
         text = reply.content or ""
@@ -253,11 +359,18 @@ class Gateway:
         call_id = self._ledger.reserve(phase, quote)
         try:
             return call_id, send()
-        except (httpx.HTTPError, ValueError, TypeError, RecursionError, OSError):
+        except (httpx.HTTPError, ValueError, TypeError, RecursionError, OSError) as exc:
             self._ledger.finish(call_id, "uncertain", None)
+            if isinstance(exc, httpx.HTTPStatusError) and quote.provider in {"kilo", "ovhcloud"}:
+                raise ModelError(
+                    f"{quote.provider} returned HTTP {exc.response.status_code}"
+                ) from None
             raise ModelError("Model call failed or usage was unverifiable") from None
 
     def _ask[T: _Proposal](self, phase: Phase, view: dict, schema: type[T]) -> T:
+        provider = self._provider
+        if isinstance(provider, FreeChat):
+            raise ModelError("This provider only supports chat")
         try:
             content = json.dumps(view, allow_nan=False, separators=(",", ":"))
         except (ValueError, TypeError, RecursionError):
@@ -267,7 +380,7 @@ class Gateway:
             {"role": "user", "content": content},
         ]
         call_id, reply = self._call(
-            phase, self._provider.quote, lambda: self._provider.complete(phase, messages)
+            phase, provider.quote, lambda: provider.complete(phase, messages)
         )
         status = "invalid"
         try:

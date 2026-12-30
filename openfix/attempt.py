@@ -15,7 +15,7 @@ from .audit import atomic
 from .container import Container
 from .domain import Refused, digest, encode, sha
 from .known_fix import Task, check_image, problems, run_tests, statuses, test_files
-from .model import DeepSeek, Gateway, ModelError
+from .model import DeepSeek, FreeChat, Gateway, ModelError
 
 # A killed command can leave a lock behind. New files count as part of the change.
 DIFF = """rm -f .git/index.lock
@@ -114,9 +114,15 @@ def main() -> int:
     parser.add_argument("--image", required=True, help="built from supervisor/task.Dockerfile")
     parser.add_argument("--supervisor", required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--budget", type=Decimal, default=Decimal("0.50"), help="USD for this run")
+    parser.add_argument("--budget", type=Decimal, default=Decimal("0.50"), help="USD for DeepSeek")
     parser.add_argument("--ledger", type=Path, default=Path(".openfix/runs.sqlite"))
-    parser.add_argument("--allow-paid", action="store_true", help="allow paid DeepSeek calls")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--free",
+        choices=["deepseek", "nemotron"],
+        help="send public issue and shell output anonymously to OVHcloud or Kilo",
+    )
+    mode.add_argument("--allow-paid", action="store_true", help="allow paid DeepSeek calls")
     args = parser.parse_args()
     task = Task.model_validate_json(args.task.read_bytes())
     args.out.mkdir(parents=True, exist_ok=True)
@@ -129,11 +135,14 @@ def main() -> int:
         print("\n".join(reasons))
         return verdict != "fixed"
 
-    if not args.allow_paid:
-        raise Refused("Solving makes paid DeepSeek calls. Pass --allow-paid to accept the cost.")
+    if args.free:
+        provider, budget = FreeChat(args.free), Decimal(0)
+    elif args.allow_paid:
+        provider, budget = DeepSeek(os.environ.get("DEEPSEEK_API_KEY", "")), args.budget
+    else:
+        raise Refused("Choose --free for public tasks or --allow-paid for paid DeepSeek calls.")
     args.ledger.parent.mkdir(parents=True, exist_ok=True)
-    provider = DeepSeek(os.environ.get("DEEPSEEK_API_KEY", ""))
-    gateway = Gateway(provider, args.ledger, uuid4().hex, args.budget)
+    gateway = Gateway(provider, args.ledger, uuid4().hex, budget)
     stopped = solve(args.supervisor, args.image, task, gateway, run_agent, args.out)
     cost = sum(Decimal(call["cost_usd"]) for call in gateway.usage())
     print((args.out / "change.diff").read_text(errors="replace") or "The agent changed nothing.")

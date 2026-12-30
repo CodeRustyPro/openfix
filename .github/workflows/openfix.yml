@@ -9,11 +9,16 @@ on:
       job:
         description: What to run
         type: choice
-        options: [checks, known-fix, agent]
+        options: [checks, known-fix, free, agent]
         default: checks
       task:
-        description: Task for known-fix and agent
+        description: Public task for known-fix, free (anonymous), or agent (DeepSeek)
         default: holoviz__param-1117
+      free_model:
+        description: Open model for free public tasks
+        type: choice
+        options: [deepseek, nemotron]
+        default: deepseek
       allow_paid:
         description: Allow paid DeepSeek calls for agent
         type: boolean
@@ -149,7 +154,34 @@ jobs:
           name: known-fix
           path: known-fix
 
-  # Makes paid model calls. It needs both the agent option and allow_paid.
+  free:
+    if: github.event_name == 'workflow_dispatch' && inputs.job == 'free' && !inputs.allow_paid
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: *task-env
+    steps:
+      - *checkout
+      - *python
+      - *go
+      - *install-gvisor
+      - *uv
+      - *sync
+      - *supervisor
+      - *task-image
+      - name: Solve the public issue with a free open model
+        env:
+          FREE_MODEL: ${{ inputs.free_model }}
+        run: uv run --frozen python -m openfix.attempt solve "$TASK" --image "$OPENFIX_TASK_IMAGE" --supervisor "$OPENFIX_REPLAY" --out attempt --free "$FREE_MODEL"
+      - &grade
+        name: Grade the change with the new tests
+        run: uv run --frozen python -m openfix.attempt grade "$TASK" --image "$OPENFIX_TASK_IMAGE" --supervisor "$OPENFIX_REPLAY" --out attempt
+      - &upload-attempt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: attempt
+          path: attempt
+
   agent:
     if: github.event_name == 'workflow_dispatch' && inputs.job == 'agent' && inputs.allow_paid
     runs-on: ubuntu-24.04
@@ -169,10 +201,5 @@ jobs:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           BUDGET: ${{ inputs.budget }}
         run: uv run --frozen python -m openfix.attempt solve "$TASK" --image "$OPENFIX_TASK_IMAGE" --supervisor "$OPENFIX_REPLAY" --out attempt --budget "$BUDGET" --allow-paid
-      - name: Grade the change with the new tests
-        run: uv run --frozen python -m openfix.attempt grade "$TASK" --image "$OPENFIX_TASK_IMAGE" --supervisor "$OPENFIX_REPLAY" --out attempt
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: attempt
-          path: attempt
+      - *grade
+      - *upload-attempt

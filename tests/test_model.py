@@ -11,6 +11,7 @@ from openfix.model import (
     Declined,
     DeepSeek,
     FakeModel,
+    FreeChat,
     Gateway,
     ModelError,
     Repair,
@@ -273,6 +274,177 @@ def test_invalid_budgets_are_rejected(tmp_path, value):
 
 CHAT = [{"role": "system", "content": "Fix it"}, {"role": "user", "content": "ls"}]
 CHAT_HOLD = Decimal("0.3244032")
+FREE_MODEL = "nvidia/nemotron-3.5-super-vl:free"
+
+
+def test_anonymous_deepseek_paces_calls_without_account_credentials(tmp_path, monkeypatch):
+    times = []
+    clock = [0.0]
+    monkeypatch.setattr("time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("time.sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "must-not-leak")
+
+    def respond(request):
+        times.append(clock[0])
+        assert (
+            str(request.url) == "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions"
+        )
+        assert "authorization" not in request.headers
+        assert json.loads(request.content)["model"] == "DeepSeek-V4.1-Flash-1017"
+        if len(times) == 1:
+            return httpx.Response(429)
+        data = response_json("DONE")
+        data["model"] = "DeepSeek-V4.1-Flash-1017"
+        data["usage"] = {"prompt_tokens": 38, "completion_tokens": 19, "total_tokens": 57}
+        return httpx.Response(200, json=data)
+
+    provider = FreeChat("deepseek", transport=httpx.MockTransport(respond))
+    gw = Gateway(provider, tmp_path / "db", "a", Decimal(0))
+    assert gw.chat(CHAT) == gw.chat(CHAT) == "DONE"
+    assert len(times) == 3 and all(b - a >= 30 for a, b in zip(times, times[1:], strict=False))
+    assert all(row["provider"] == "ovhcloud" and row["cost_usd"] == "0" for row in gw.usage())
+
+
+def kilo_reply():
+    reply = response_json("DONE")
+    reply["choices"][0]["message"]["reasoning"] = "private"
+    reply["model"] = FREE_MODEL
+    reply["usage"] = {
+        "prompt_tokens": 24,
+        "completion_tokens": 31,
+        "total_tokens": 55,
+        "cost": 0,
+        "is_byok": False,
+        "prompt_tokens_details": {"cached_tokens": 7},
+    }
+    return reply
+
+
+def kilo_gateway(tmp_path, handler):
+    return Gateway(
+        FreeChat("nemotron", transport=httpx.MockTransport(handler)),
+        tmp_path / "db",
+        "a",
+        Decimal(0),
+    )
+
+
+def test_kilo_anonymous_chat_records_tokens_at_zero_budget(tmp_path, monkeypatch):
+    for key in ("KILO_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.setenv(key, "ambient-secret")
+
+    def handle(request):
+        assert request.method == "POST"
+        assert str(request.url) == "https://ai-gateway.kilo.ai/api/v1/chat/completions"
+        assert not {"authorization", "x-api-key", "cookie"}.intersection(request.headers)
+        assert "ambient-secret" not in str(request.headers)
+        assert b"ambient-secret" not in request.content and b"private" not in request.content
+        body = json.loads(request.content)
+        assert body["model"] == FREE_MODEL and body["max_tokens"] == 8192
+        assert body["stream"] is False and "models" not in body
+        assert body["messages"][:2] == CHAT
+        assert gw.usage()[-1]["status"] == "reserved"
+        return httpx.Response(200, json=kilo_reply())
+
+    gw = kilo_gateway(tmp_path, handle)
+    answer = gw.chat(CHAT)
+    assert answer == "DONE"
+    assert (
+        gw.chat([*CHAT, {"role": "assistant", "content": answer, "reasoning": "private"}]) == answer
+    )
+    first, second = gw.usage()
+    assert first["provider"] == "kilo" and first["model"] == FREE_MODEL
+    assert first["max_input_tokens"] == 1_000_000 and first["max_output_tokens"] == 8192
+    assert (first["prompt_tokens"], first["cached_tokens"], first["completion_tokens"]) == (
+        24,
+        7,
+        31,
+    )
+    assert first["status"] == second["status"] == "ok"
+    assert first["reserved_usd"] == first["cost_usd"] == second["cost_usd"] == "0"
+    with pytest.raises(ModelError):
+        gw.repair(VIEW)
+    with pytest.raises(ModelError):
+        gw.reproduce(VIEW)
+    assert len(gw.usage()) == 2
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"model": FREE_MODEL.removesuffix(":free")},
+        {"usage": {}},
+        {"cost": 0.00001},
+        {"cost": False},
+        {"cost": None},
+        {"is_byok": True},
+        {"total_tokens": 56},
+        {"prompt_tokens": True},
+        {"prompt_tokens": 1_000_000, "total_tokens": 1_000_031},
+        {"completion_tokens": 8193, "total_tokens": 8217},
+        {"prompt_tokens_details": {"cached_tokens": 25}},
+    ],
+)
+def test_kilo_rejects_unverified_usage(tmp_path, changes):
+    payload = kilo_reply()
+    if changes.keys() & payload.keys():
+        payload.update(changes)
+    else:
+        payload["usage"].update(changes)
+    gw = kilo_gateway(tmp_path, lambda _: httpx.Response(200, json=payload))
+    with pytest.raises(ModelError):
+        gw.chat(CHAT)
+    assert gw.usage()[0]["status"] == "uncertain"
+
+
+def test_kilo_rejects_malformed_response_without_retrying(tmp_path):
+    responses = iter([httpx.Response(200, content=b"{")])
+    gw = kilo_gateway(tmp_path, lambda _: next(responses))
+    with pytest.raises(ModelError):
+        gw.chat(CHAT)
+    assert gw.usage()[0]["status"] == "uncertain"
+
+
+def test_kilo_retries_transient_errors_under_one_reservation(tmp_path, monkeypatch):
+    delays = []
+    monkeypatch.setattr("time.sleep", delays.append)
+    responses = iter(
+        [
+            httpx.Response(429, headers={"retry-after": "6"}),
+            httpx.Response(503),
+            httpx.Response(200, json=kilo_reply()),
+        ]
+    )
+    gw = kilo_gateway(tmp_path, lambda _: next(responses))
+    assert gw.chat(CHAT) == "DONE"
+    assert delays == [6, 2]
+    assert [row["status"] for row in gw.usage()] == ["ok"]
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "attempts"),
+    [
+        (503, {}, 3),
+        (429, {"x-should-retry": "false"}, 1),
+        (429, {"retry-after": "3600"}, 1),
+        (403, {}, 1),
+        (307, {"location": "https://other.invalid"}, 1),
+    ],
+)
+def test_kilo_stops_and_exposes_only_http_status(tmp_path, monkeypatch, status, headers, attempts):
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(status, headers=headers, text="sensitive error")
+
+    gw = kilo_gateway(tmp_path, handle)
+    with pytest.raises(ModelError, match=str(status)) as error:
+        gw.chat(CHAT)
+    assert "sensitive" not in str(error.value)
+    assert len(calls) == attempts
+    assert [row["status"] for row in gw.usage()] == ["uncertain"]
 
 
 def test_chat_returns_plain_text_and_uses_the_ledger(tmp_path):
