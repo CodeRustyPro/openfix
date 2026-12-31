@@ -17,6 +17,10 @@ from .model_budget import BudgetExceeded as BudgetExceeded
 from .model_budget import Ledger, ModelError, Quote, Usage, usage_for
 
 
+class InvalidToolCall(ModelError):
+    """A malformed action the model can replace in a later turn."""
+
+
 class Declined(ModelError):
     pass
 
@@ -96,6 +100,7 @@ class ToolCall:
 class Reply:
     content: str | ToolCall | None
     usage: Usage
+    correction: str | None = None
 
 
 class Provider(Protocol):
@@ -313,25 +318,29 @@ _TOOLS = [
 ]
 
 
-def _tool_call(choices: object) -> ToolCall | None:
-    match choices:
-        case [
-            {"finish_reason": "tool_calls", "message": {"role": "assistant"} as message} as choice
-        ]:
-            if choice.get("error") or choice.get("native_finish_reason") in (
-                "length",
-                "max_tokens",
-                "error",
-                "content_filter",
-            ):
-                return None
-            if any(
-                message.get(k) for k in ("error", "refusal", "server_tool_calls", "function_call")
-            ):
-                return None
+def _tool_reply(obj: dict, usage: Usage) -> Reply:
+    match obj.get("choices"):
+        case [{"finish_reason": reason, "message": {"role": "assistant"} as message} as choice]:
+            native = choice.get("native_finish_reason")
         case _:
-            return None
-    match message.get("tool_calls"):
+            return Reply(None, usage)
+    if (
+        obj.get("error")
+        or choice.get("error")
+        or reason not in ("tool_calls", "length", "stop")
+        or native in ("error", "content_filter", "refusal")
+        or any(message.get(k) for k in ("error", "refusal", "server_tool_calls", "function_call"))
+    ):
+        return Reply(None, usage)
+    if reason == "length" or native in ("length", "max_tokens"):
+        return Reply(None, usage, "The reply was cut off. Send a shorter, complete call.")
+    if reason == "tool_calls" and (action := _action(message.get("tool_calls"))):
+        return Reply(action, usage)
+    return Reply(None, usage, "Send exactly one bash call with a command string, or finish.")
+
+
+def _action(calls: object) -> ToolCall | None:
+    match calls:
         case [
             {
                 "type": "function",
@@ -376,7 +385,7 @@ class FreeChat:
             "tool_choice": "required",
             "parallel_tool_calls": False,
             "max_tokens": quote.max_output_tokens,
-            "reasoning": {"enabled": False},
+            "reasoning": {"enabled": True},
             "temperature": 1.0,
             "top_p": 0.95,
             "stream": False,
@@ -401,8 +410,7 @@ class FreeChat:
         if obj.get("model") != quote.model:
             raise ValueError("Unexpected model")
         usage = _FreeUsage.model_validate(obj.get("usage"))
-        call = None if obj.get("error") else _tool_call(obj.get("choices"))
-        return Reply(call, usage.receipt(quote))
+        return _tool_reply(obj, usage.receipt(quote))
 
 
 class Gateway:
@@ -433,6 +441,8 @@ class Gateway:
         answer = reply.content
         if answer is None or (isinstance(answer, str) and not answer.strip()):
             self._ledger.finish(call_id, "invalid", reply.usage)
+            if reply.correction:
+                raise InvalidToolCall(reply.correction)
             raise ModelError("The model reply was empty, invalid or incomplete")
         self._ledger.finish(call_id, "ok", reply.usage)
         return answer

@@ -98,6 +98,29 @@ def test_tools_preserve_multiline_scripts_and_keep_the_last_reply_for_finish():
     assert "Call finish" in result["content"]
 
 
+def test_repeated_observations_prompt_a_change_of_approach_and_leave_time_for_verification():
+    commands = ["git grep missing"] * 3 + [f"read {n}" for n in range(22)]
+    model = Mock(
+        side_effect=[ToolCall(str(i), cmd) for i, cmd in enumerate(commands)]
+        + [ToolCall("end", None)]
+    )
+    box = Mock(
+        side_effect=[
+            Completed(1, False, "no result", 1),
+            Completed(1, False, "no result", 1),
+            Completed(0, False, "found", 1),
+        ]
+        + [Completed(0, False, "ok", 1)] * 22
+    )
+    run_agent(model, box, "bug", tools=True)
+    results = [m["content"] for m in model.call_args.args[0] if m["role"] == "tool"]
+    assert "same result" in results[1] and "same result" not in results[2]
+    assert any("reproduc" in r for r in results[4:10])
+    assert any("edit" in r for r in results[10:20])
+    assert any("verify" in r for r in results[19:])
+    assert box.call_count == len(commands)
+
+
 @pytest.mark.parametrize(
     ("tools", "reply"), [(True, STATUS), (False, ToolCall("id", "git status"))]
 )

@@ -4,7 +4,7 @@ from collections.abc import Callable
 
 from .container import Completed
 from .domain import Refused
-from .model import Message, ToolCall
+from .model import InvalidToolCall, Message, ToolCall
 
 type Model = Callable[[list[Message]], str | ToolCall]
 type Box = Callable[[str], Completed]
@@ -28,7 +28,13 @@ Use git grep to find code. Look for .venv/bin/python in the project before runni
 You have {_TURNS} replies. Reserve the last one to finish. Aim to reproduce by turn 10,
 edit by turn 20 and use the remaining turns to verify your change."""
 _TOOL_FORMAT = """Use one tool per reply. Combine related commands in a single bash script.
-Call finish when done."""
+Use Python heredocs to reproduce bugs and edit files. Call finish when done."""
+_REMINDERS = {
+    23: "Use the code you found to run a small reproduction now.",
+    16: "If the cause is clear, edit the source now. Avoid repeating searches.",
+    10: "Leave time to verify. Apply your fix if you have not already done so.",
+    5: "Rerun the reproduction and relevant tests, then check the diff before finishing.",
+}
 
 
 def assistant_message(reply: str | ToolCall) -> Message:
@@ -74,8 +80,18 @@ def run_agent(model: Model, box: Box, issue: str, *, tools: bool = False) -> Non
         {"role": "user", "content": issue},
     ]
     finish = "Call finish" if tools else "Send DONE"
+    previous = None
+    corrections = 0
     for remaining in reversed(range(_TURNS)):
-        reply = model(messages)
+        try:
+            reply = model(messages)
+        except InvalidToolCall as error:
+            if not tools or remaining < 2 or corrections >= 2:
+                raise
+            corrections += 1
+            feedback = f"{remaining} turns left. No command ran. {error}"
+            messages = [*messages, {"role": "user", "content": feedback}]
+            continue
         if isinstance(reply, ToolCall) != tools:
             raise Refused("The model used the wrong reply format")
         if isinstance(reply, ToolCall):
@@ -99,5 +115,13 @@ def run_agent(model: Model, box: Box, issue: str, *, tools: bool = False) -> Non
             feedback = f"No command ran.{reason} {_FORMAT}"
         limit = f"Last reply. {finish}." if remaining == 1 else f"{remaining} turns left."
         result["content"] = f"{limit} {feedback}"
+        if tools and remaining > 1:
+            if previous == (command, feedback):
+                result["content"] += (
+                    "\nThat command gave the same result. Try a different approach."
+                )
+            if reminder := _REMINDERS.get(remaining):
+                result["content"] += f"\n{reminder}"
+            previous = command, feedback
         messages = [*messages, assistant_message(reply), result]
     raise Refused(f"The agent used all {_TURNS} replies without finishing")

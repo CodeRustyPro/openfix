@@ -6,6 +6,8 @@ from threading import Barrier
 import httpx
 import pytest
 
+from openfix.agent import run_agent
+from openfix.container import Completed
 from openfix.model import (
     BudgetExceeded,
     Declined,
@@ -336,7 +338,7 @@ def test_kilo_anonymous_chat_records_tokens_at_zero_budget(tmp_path, monkeypatch
         assert body["model"] == FREE_MODEL and body["max_tokens"] == 8192
         assert body["stream"] is False and "models" not in body
         assert body["messages"][:2] == CHAT
-        assert body["reasoning"] == {"enabled": False}
+        assert body["reasoning"] == {"enabled": True}
         assert body["tool_choice"] == "required" and body["parallel_tool_calls"] is False
         assert {tool["function"]["name"] for tool in body["tools"]} == {"bash", "finish"}
         assert gw.usage()[-1]["status"] == "reserved"
@@ -451,6 +453,48 @@ def test_free_chat_needs_one_complete_tool_call(tmp_path, problem):
     with pytest.raises(ModelError):
         gw.chat(CHAT)
     assert gw.usage()[0]["status"] == "invalid"
+
+
+def test_agent_requests_a_fresh_tool_call_without_forwarding_or_running_rejected_content(tmp_path):
+    invalid = kilo_reply("bash", '{"command":"echo partial"}')
+    invalid["choices"][0]["message"]["tool_calls"] *= 2
+    replies = iter([invalid, kilo_reply("bash", '{"command":"echo safe"}'), kilo_reply()])
+    requests = []
+    commands = []
+
+    def handle(request):
+        requests.append(json.loads(request.content)["messages"])
+        return httpx.Response(200, json=next(replies))
+
+    def box(command):
+        commands.append(command)
+        return Completed(0, False, "safe", 1)
+
+    gw = kilo_gateway(tmp_path, handle)
+    run_agent(gw.chat, box, "bug", tools=True)
+    assert commands == ["echo safe"]
+    assert "partial" not in json.dumps(requests)
+    assert "No command ran" in requests[1][-1]["content"]
+    assert "29 turns left" in requests[1][-1]["content"]
+    assert [r["status"] for r in gw.usage()] == ["invalid", "ok", "ok"]
+
+
+@pytest.mark.parametrize(
+    ("reason", "calls"),
+    [("error", 1), ("refusal", 1), ("content_filter", 1), ("length", 3), ("malformed", 3)],
+)
+def test_free_corrections_are_bounded_and_do_not_retry_refusals(tmp_path, reason, calls):
+    invalid = kilo_reply("bash", '{"command":')
+    if reason in {"length", "content_filter"}:
+        invalid["choices"][0]["finish_reason"] = reason
+    elif reason == "error":
+        invalid["error"] = {"message": "stop"}
+    elif reason == "refusal":
+        invalid["choices"][0]["message"]["refusal"] = "stop"
+    gw = kilo_gateway(tmp_path, lambda _: httpx.Response(200, json=invalid))
+    with pytest.raises(ModelError):
+        run_agent(gw.chat, lambda _: pytest.fail("invalid call ran"), "bug", tools=True)
+    assert [row["status"] for row in gw.usage()] == ["invalid"] * calls
 
 
 def test_kilo_rejects_malformed_response_without_retrying(tmp_path):
