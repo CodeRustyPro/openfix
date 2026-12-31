@@ -17,8 +17,8 @@ on:
       free_model:
         description: Open model for free public tasks
         type: choice
-        options: [deepseek, nemotron]
-        default: deepseek
+        options: [super, lightning]
+        default: super
       allow_paid:
         description: Allow paid DeepSeek calls for agent
         type: boolean

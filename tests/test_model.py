@@ -277,32 +277,9 @@ CHAT_HOLD = Decimal("0.3244032")
 FREE_MODEL = "nvidia/nemotron-3.5-super-vl:free"
 
 
-def test_anonymous_deepseek_paces_calls_without_account_credentials(tmp_path, monkeypatch):
-    times = []
-    clock = [0.0]
-    monkeypatch.setattr("time.monotonic", lambda: clock[0])
-    monkeypatch.setattr("time.sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "must-not-leak")
-
-    def respond(request):
-        times.append(clock[0])
-        assert (
-            str(request.url) == "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions"
-        )
-        assert "authorization" not in request.headers
-        assert json.loads(request.content)["model"] == "DeepSeek-V4.1-Flash-1017"
-        if len(times) == 1:
-            return httpx.Response(429)
-        data = response_json("DONE")
-        data["model"] = "DeepSeek-V4.1-Flash-1017"
-        data["usage"] = {"prompt_tokens": 38, "completion_tokens": 19, "total_tokens": 57}
-        return httpx.Response(200, json=data)
-
-    provider = FreeChat("deepseek", transport=httpx.MockTransport(respond))
-    gw = Gateway(provider, tmp_path / "db", "a", Decimal(0))
-    assert gw.chat(CHAT) == gw.chat(CHAT) == "DONE"
-    assert len(times) == 3 and all(b - a >= 30 for a, b in zip(times, times[1:], strict=False))
-    assert all(row["provider"] == "ovhcloud" and row["cost_usd"] == "0" for row in gw.usage())
+def test_free_chat_refuses_unlisted_names_before_http():
+    with pytest.raises(ModelError):
+        FreeChat("nvidia/nemotron-3.5-super-vl")
 
 
 def kilo_reply():
@@ -322,7 +299,7 @@ def kilo_reply():
 
 def kilo_gateway(tmp_path, handler):
     return Gateway(
-        FreeChat("nemotron", transport=httpx.MockTransport(handler)),
+        FreeChat("super", transport=httpx.MockTransport(handler)),
         tmp_path / "db",
         "a",
         Decimal(0),
@@ -343,6 +320,7 @@ def test_kilo_anonymous_chat_records_tokens_at_zero_budget(tmp_path, monkeypatch
         assert body["model"] == FREE_MODEL and body["max_tokens"] == 8192
         assert body["stream"] is False and "models" not in body
         assert body["messages"][:2] == CHAT
+        assert body["reasoning"] == {"enabled": False}
         assert gw.usage()[-1]["status"] == "reserved"
         return httpx.Response(200, json=kilo_reply())
 
@@ -374,6 +352,7 @@ def test_kilo_anonymous_chat_records_tokens_at_zero_budget(tmp_path, monkeypatch
     [
         {"model": FREE_MODEL.removesuffix(":free")},
         {"usage": {}},
+        {"usage": {"prompt_tokens": 24, "completion_tokens": 31, "total_tokens": 55}},
         {"cost": 0.00001},
         {"cost": False},
         {"cost": None},

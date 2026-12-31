@@ -212,14 +212,14 @@ def test_free_and_paid_are_mutually_exclusive(monkeypatch, tmp_path):
     options = ["--image", "i", "--supervisor", "s", "--out", str(tmp_path)]
     monkeypatch.setattr(
         "sys.argv",
-        ["attempt", "solve", "task.json", *options, "--free", "nemotron", "--allow-paid"],
+        ["attempt", "solve", "task.json", *options, "--free", "super", "--allow-paid"],
     )
     with pytest.raises(SystemExit) as error:
         attempt.main()
     assert error.value.code == 2
 
 
-@pytest.mark.parametrize("mode", ["--allow-paid", "deepseek", "nemotron"])
+@pytest.mark.parametrize("mode", ["--allow-paid", "lightning", "super"])
 def test_solve_cli_runs_the_loop_through_the_budgeted_chat_adapter(
     containers, monkeypatch, tmp_path, mode
 ):
@@ -233,8 +233,8 @@ def test_solve_cli_runs_the_loop_through_the_budgeted_chat_adapter(
             assert "authorization" not in request.headers
             assert body["model"] == (
                 "nvidia/nemotron-3.5-super-vl:free"
-                if mode == "nemotron"
-                else "DeepSeek-V4.1-Flash-1017"
+                if mode == "super"
+                else "nvidia/nemotron-3.5-lightning:free"
             )
         message = {"role": "assistant", "content": next(replies)}
         return httpx.Response(
@@ -260,7 +260,6 @@ def test_solve_cli_runs_the_loop_through_the_budgeted_chat_adapter(
     if mode != "--allow-paid":
         monkeypatch.setattr(attempt, "DeepSeek", lambda *_: pytest.fail("paid provider invoked"))
         monkeypatch.setattr(attempt, "FreeChat", lambda name: FreeChat(name, transport=transport))
-        monkeypatch.setattr("time.sleep", lambda _: None)
     else:
         monkeypatch.setattr(attempt, "DeepSeek", lambda _: DeepSeek("unused", transport=transport))
     path = tmp_path / "task.json"

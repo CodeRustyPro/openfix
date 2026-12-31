@@ -15,7 +15,7 @@ from .audit import atomic
 from .container import Container
 from .domain import Refused, digest, encode, sha
 from .known_fix import Task, check_image, problems, run_tests, statuses, test_files
-from .model import DeepSeek, FreeChat, Gateway, ModelError
+from .model import FREE_MODELS, DeepSeek, FreeChat, Gateway, ModelError
 
 # A killed command can leave a lock behind. New files count as part of the change.
 DIFF = """rm -f .git/index.lock
@@ -119,8 +119,8 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--free",
-        choices=["deepseek", "nemotron"],
-        help="send public issue and shell output anonymously to OVHcloud or Kilo",
+        choices=FREE_MODELS,
+        help="send public issue and shell output anonymously to Kilo",
     )
     mode.add_argument("--allow-paid", action="store_true", help="allow paid DeepSeek calls")
     args = parser.parse_args()

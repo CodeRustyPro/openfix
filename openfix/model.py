@@ -228,7 +228,7 @@ class _FreeUsage(BaseModel, strict=True):
     )
     completion_tokens: int = Field(ge=0)
     total_tokens: int
-    cost: float = Field(default=0, ge=0, le=0)
+    cost: float = Field(ge=0, le=0)
     is_byok: bool = False
 
     def receipt(self, quote: Quote) -> Usage:
@@ -266,23 +266,19 @@ def _retry_delay(response: httpx.Response, attempt: int) -> float | None:
     return max(0, delay) if delay <= 60 else None
 
 
+FREE_MODELS = {
+    "super": "nvidia/nemotron-3.5-super-vl:free",
+    "lightning": "nvidia/nemotron-3.5-lightning:free",
+}
+
+
 class FreeChat:
-    """Only public trial endpoints. No credentials or metered provider fallback."""
+    """Anonymous Kilo trials only. No credentials or metered provider fallback."""
 
     def __init__(self, name: str, *, transport: httpx.BaseTransport | None = None):
-        if name == "nemotron":
-            self._url = "https://ai-gateway.kilo.ai/api/v1/chat/completions"
-            self.chat_quote = Quote(
-                "kilo", "nvidia/nemotron-3.5-super-vl:free", 1_000_000, _CHAT_LIMIT, 0
-            )
-        elif name == "deepseek":
-            self._url = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions"
-            self.chat_quote = Quote(
-                "ovhcloud", "DeepSeek-V4.1-Flash-1017", 1_000_000, _CHAT_LIMIT, 0
-            )
-        else:
+        if name not in FREE_MODELS:
             raise ModelError("Unknown free model")
-        self._next_request = 0.0
+        self.chat_quote = Quote("kilo", FREE_MODELS[name], 1_000_000, _CHAT_LIMIT, 0)
         self._transport = transport
 
     def chat(self, messages: list[dict[str, str]]) -> Reply:
@@ -291,6 +287,8 @@ class FreeChat:
             "model": quote.model,
             "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
             "max_tokens": quote.max_output_tokens,
+            "reasoning": {"enabled": False},
+            "temperature": 0.2,
             "stream": False,
         }
         with httpx.Client(
@@ -301,12 +299,9 @@ class FreeChat:
         ) as client:
             attempt = 0
             while True:
-                if quote.provider == "ovhcloud":
-                    # OVHcloud permits two anonymous requests per minute, including retries.
-                    if (wait := self._next_request - time.monotonic()) > 0:
-                        time.sleep(wait)
-                    self._next_request = time.monotonic() + 31
-                with client.stream("POST", self._url, json=payload) as response:
+                with client.stream(
+                    "POST", "https://ai-gateway.kilo.ai/api/v1/chat/completions", json=payload
+                ) as response:
                     delay = _retry_delay(response, attempt)
                     if delay is None:
                         obj = _response_json(response)
@@ -316,8 +311,6 @@ class FreeChat:
         if obj.get("model") != quote.model:
             raise ValueError("Unexpected model")
         usage = _FreeUsage.model_validate(obj.get("usage"))
-        if quote.provider == "kilo" and "cost" not in usage.model_fields_set:
-            raise ValueError("Missing Kilo charge")
         return Reply(_content(obj.get("choices")), usage.receipt(quote))
 
 
@@ -361,7 +354,7 @@ class Gateway:
             return call_id, send()
         except (httpx.HTTPError, ValueError, TypeError, RecursionError, OSError) as exc:
             self._ledger.finish(call_id, "uncertain", None)
-            if isinstance(exc, httpx.HTTPStatusError) and quote.provider in {"kilo", "ovhcloud"}:
+            if isinstance(exc, httpx.HTTPStatusError) and quote.provider == "kilo":
                 raise ModelError(
                     f"{quote.provider} returned HTTP {exc.response.status_code}"
                 ) from None
