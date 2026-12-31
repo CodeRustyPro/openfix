@@ -414,13 +414,31 @@ def test_free_chat_never_returns_a_command_from_bad_arguments(tmp_path, name, ar
     assert gw.usage()[0]["status"] == "invalid"
 
 
-@pytest.mark.parametrize("problem", ["truncated", "multiple", "no id", "refusal", "text"])
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "truncated",
+        "multiple",
+        "no id",
+        "refusal",
+        "text",
+        "native length",
+        "provider error",
+        "choice error",
+    ],
+)
 def test_free_chat_needs_one_complete_tool_call(tmp_path, problem):
     payload = kilo_reply("bash", '{"command":"echo hi"}')
     choice = payload["choices"][0]
     msg = choice["message"]
     if problem == "truncated":
         choice["finish_reason"] = "length"
+    if problem == "native length":
+        choice["native_finish_reason"] = "length"
+    if problem == "provider error":
+        payload["error"] = {"message": "failed"}
+    if problem == "choice error":
+        choice["error"] = {"message": "failed"}
     if problem == "multiple":
         msg["tool_calls"] *= 2
     if problem == "no id":

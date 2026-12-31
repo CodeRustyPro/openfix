@@ -76,14 +76,14 @@ def run_agent(model: Model, box: Box, issue: str, *, tools: bool = False) -> Non
     finish = "Call finish" if tools else "Send DONE"
     for remaining in reversed(range(_TURNS)):
         reply = model(messages)
+        if isinstance(reply, ToolCall) != tools:
+            raise Refused("The model used the wrong reply format")
         if isinstance(reply, ToolCall):
             if reply.command is None:
                 return
             command = reply.command
             result: Message = {"role": "tool", "tool_call_id": reply.id}
         else:
-            if tools:
-                raise Refused("Expected a tool call")
             text = reply.strip()
             if text == "DONE":
                 return

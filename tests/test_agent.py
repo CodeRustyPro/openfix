@@ -98,10 +98,13 @@ def test_tools_preserve_multiline_scripts_and_keep_the_last_reply_for_finish():
     assert "Call finish" in result["content"]
 
 
-def test_text_cannot_supply_a_command_in_tool_mode():
+@pytest.mark.parametrize(
+    ("tools", "reply"), [(True, STATUS), (False, ToolCall("id", "git status"))]
+)
+def test_wrong_protocol_cannot_supply_a_command(tools, reply):
     box = Mock()
     with pytest.raises(Refused):
-        run_agent(lambda _: STATUS, box, "example", tools=True)
+        run_agent(lambda _: reply, box, "example", tools=tools)
     box.assert_not_called()
 
 

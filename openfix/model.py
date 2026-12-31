@@ -315,8 +315,19 @@ _TOOLS = [
 
 def _tool_call(choices: object) -> ToolCall | None:
     match choices:
-        case [{"finish_reason": "tool_calls", "message": {"role": "assistant"} as message}]:
-            if any(message.get(k) for k in ("refusal", "server_tool_calls", "function_call")):
+        case [
+            {"finish_reason": "tool_calls", "message": {"role": "assistant"} as message} as choice
+        ]:
+            if choice.get("error") or choice.get("native_finish_reason") in (
+                "length",
+                "max_tokens",
+                "error",
+                "content_filter",
+            ):
+                return None
+            if any(
+                message.get(k) for k in ("error", "refusal", "server_tool_calls", "function_call")
+            ):
                 return None
         case _:
             return None
@@ -390,7 +401,8 @@ class FreeChat:
         if obj.get("model") != quote.model:
             raise ValueError("Unexpected model")
         usage = _FreeUsage.model_validate(obj.get("usage"))
-        return Reply(_tool_call(obj.get("choices")), usage.receipt(quote))
+        call = None if obj.get("error") else _tool_call(obj.get("choices"))
+        return Reply(call, usage.receipt(quote))
 
 
 class Gateway:
