@@ -341,6 +341,12 @@ def test_kilo_anonymous_chat_records_tokens_at_zero_budget(tmp_path, monkeypatch
         assert body["reasoning"] == {"enabled": True}
         assert body["tool_choice"] == "required" and body["parallel_tool_calls"] is False
         assert {tool["function"]["name"] for tool in body["tools"]} == {"bash", "finish"}
+        for tool in body["tools"]:
+            function = tool["function"]
+            assert function["strict"] is True
+            assert function["parameters"]["additionalProperties"] is False
+            expected = ["command"] if function["name"] == "bash" else []
+            assert function["parameters"]["required"] == expected
         assert gw.usage()[-1]["status"] == "reserved"
         return httpx.Response(200, json=kilo_reply())
 
@@ -402,6 +408,8 @@ def test_kilo_rejects_unverified_usage(tmp_path, changes):
         ("bash", "{}"),
         ("bash", '{"command":" " }'),
         ("bash", '{"command":"echo x","extra":1}'),
+        ("bash", '{"command":"echo partial","parameter":"extra"}'),
+        ("bash", '{"command":"echo partial","message":"extra"}'),
         ("bash", '{"command":"echo x","command":"echo y"}'),
         ("bash", '{"command":'),
         ("bash", '{"command":42}'),

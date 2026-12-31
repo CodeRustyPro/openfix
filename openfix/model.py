@@ -304,14 +304,20 @@ def _tool(name: str, description: str, properties: dict) -> dict:
     }
     return {
         "type": "function",
-        "function": {"name": name, "description": description, "parameters": parameters},
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": parameters,
+            "strict": True,
+        },
     }
 
 
 _TOOLS = [
     _tool(
         "bash",
-        "Run one Bash script in the repository and return its output.",
+        "Run one shell script. Supply only the command string. Never include description, "
+        "timeout, message, path or other fields. Put cd in the script.",
         {"command": {"type": "string", "description": "Complete script, possibly multiline."}},
     ),
     _tool("finish", "Finish the task once you have verified your patch.", {}),
@@ -336,7 +342,9 @@ def _tool_reply(obj: dict, usage: Usage) -> Reply:
         return Reply(None, usage, "The reply was cut off. Send a shorter, complete call.")
     if reason == "tool_calls" and (action := _action(message.get("tool_calls"))):
         return Reply(action, usage)
-    return Reply(None, usage, "Send exactly one bash call with a command string, or finish.")
+    return Reply(
+        None, usage, 'Use only {"command":"..."} for bash, or {} for finish. Send one call.'
+    )
 
 
 def _action(calls: object) -> ToolCall | None:
