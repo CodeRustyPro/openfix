@@ -82,19 +82,14 @@ def needs_review(task: Task, change: str) -> list[str]:
     )
 
 
-def grade(supervisor: str, image: str, task: Task, out: Path) -> tuple[str, list[str]]:
-    """Return a verdict and the reasons for it."""
-    change = (out / "change.diff").read_bytes()
-    done = run_tests(supervisor, image, task, change.decode())
-    print(done.output, flush=True)
-    atomic(out / "after.log", done.output.encode())
-    results = statuses(done.output)
+def _assessment(task: Task, image: str, change: bytes, log: str) -> dict:
+    results = statuses(log)
     wrong = problems("after", results, task.fixed)
     if not change:
         wrong.append("The agent made no changes.")
     touched = needs_review(task, change.decode())
     verdict = "not fixed" if wrong else "needs review" if touched else "fixed"
-    record = {
+    return {
         "task": task.id,
         "task_sha256": digest(task.model_dump()),
         "image": image,
@@ -104,16 +99,85 @@ def grade(supervisor: str, image: str, task: Task, out: Path) -> tuple[str, list
         "needs_review": touched,
         "results": results,
     }
+
+
+def grade(supervisor: str, image: str, task: Task, out: Path) -> tuple[str, list[str]]:
+    """Return a verdict and the reasons for it."""
+    change = (out / "change.diff").read_bytes()
+    done = run_tests(supervisor, image, task, change.decode())
+    print(done.output, flush=True)
+    atomic(out / "after.log", done.output.encode())
+    record = _assessment(task, image, change, done.output)
     atomic(out / "result.json", encode(record))
-    return verdict, wrong or touched
+    return record["verdict"], record["problems"] or record["needs_review"]
+
+
+def _usage_summary(rows: list[dict]) -> str:
+    if not isinstance(rows, list):
+        raise Refused("Expected a list of model calls in usage.json")
+    if not rows:
+        return "No model calls recorded."
+    calls = [row for row in rows if row["status"] != "budget_exceeded"]
+    invalid = sum(row["status"] == "invalid" for row in calls)
+    if any(row["status"] not in ("ok", "invalid") for row in calls):
+        cost = "cost unverified"
+    else:
+        amounts = [row["cost_usd"] for row in calls]
+        if any(not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value) for value in amounts):
+            raise Refused("Invalid cost in usage.json")
+        cost = f"${sum(map(Decimal, amounts), Decimal(0)):f} recorded"
+    names = {row.get("model") for row in calls}
+    model = next((name for name in FREE_MODELS.values() if names == {name}), None)
+    label = f"`{model}` · " if model else ""
+    call_unit = "call" if len(calls) == 1 else "calls"
+    reply_unit = "reply" if invalid == 1 else "replies"
+    return f"{label}{len(calls)} model {call_unit}, {invalid} invalid {reply_unit}, {cost}."
+
+
+def report(task: Task, out: Path) -> str:
+    """Recompute the grade from downloaded files without running code or calling a model."""
+    try:
+        saved = json.loads((out / "result.json").read_bytes())
+        change = (out / "change.diff").read_bytes()
+        log = (out / "after.log").read_bytes().decode()
+        record = _assessment(task, saved["image"], change, log)
+        usage = _usage_summary(json.loads((out / "usage.json").read_bytes()))
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        raise Refused("The attempt has missing or invalid files") from error
+    if saved != record:
+        raise Refused("The saved grade disagrees with the task, patch or test results")
+
+    def passed(cases: list[str]) -> str:
+        count = sum(record["results"].get(test) == "PASSED" for test in cases)
+        return f"{count}/{len(cases)}"
+
+    tests = f"{passed(task.fail_to_pass)} targets passed."
+    if task.pass_to_pass:
+        tests += f" {passed(task.pass_to_pass)} regression tests passed."
+    else:
+        tests += " No regression tests listed."
+    title = task.id if re.fullmatch(r"[\w.-]+", task.id) else "OpenFix"
+    patch = (
+        f"Patch size {len(change)} bytes. SHA-256 `{record['change_sha256']}`."
+        if change
+        else "The agent made no changes."
+    )
+    return (
+        f"## {title} · {record['verdict']}\n\n"
+        f"{tests}\n\n"
+        f"{usage}\n\n"
+        f"{patch}\n\n"
+        "The recorded grade matches the task, patch and test results. "
+        "Check the attempt artifact for the diff and conversation."
+    )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m openfix.attempt", description=__doc__)
-    parser.add_argument("action", choices=["solve", "grade"])
+    parser.add_argument("action", choices=["solve", "grade", "report"])
     parser.add_argument("task", type=Path)
-    parser.add_argument("--image", required=True, help="built from supervisor/task.Dockerfile")
-    parser.add_argument("--supervisor", required=True)
+    parser.add_argument("--image", help="built from supervisor/task.Dockerfile")
+    parser.add_argument("--supervisor")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--budget", type=Decimal, default=Decimal("0.50"), help="USD for DeepSeek")
     parser.add_argument("--ledger", type=Path, default=Path(".openfix/runs.sqlite"))
@@ -125,7 +189,12 @@ def main() -> int:
     )
     mode.add_argument("--allow-paid", action="store_true", help="allow paid DeepSeek calls")
     args = parser.parse_args()
+    if args.action != "report" and not (args.image and args.supervisor):
+        parser.error("solve and grade require --image and --supervisor")
     task = Task.model_validate_json(args.task.read_bytes())
+    if args.action == "report":
+        print(report(task, args.out))
+        return 0
     args.out.mkdir(parents=True, exist_ok=True)
 
     if args.action == "grade":

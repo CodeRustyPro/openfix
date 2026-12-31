@@ -175,6 +175,9 @@ jobs:
       - &grade
         name: Grade the change with the new tests
         run: uv run --frozen python -m openfix.attempt grade "$TASK" --image "$OPENFIX_TASK_IMAGE" --supervisor "$OPENFIX_REPLAY" --out attempt
+      - name: Check the saved grade and summarize the trial
+        if: always() && hashFiles('attempt/result.json') != ''
+        run: uv run --frozen python -m openfix.attempt report "$TASK" --out attempt >> "$GITHUB_STEP_SUMMARY"
       - &upload-attempt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()

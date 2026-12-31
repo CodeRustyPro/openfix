@@ -137,6 +137,58 @@ def test_work_is_saved_when_the_agent_stops_early(containers, tmp_path):
     assert json.loads((tmp_path / "history.json").read_text())[-1]["content"] == "reply 1"
 
 
+def saved_attempt(out):
+    solve(out)
+    attempt.grade("supervisor", "image", TASK, out)
+    rows = [{"status": "ok", "cost_usd": "0"}, {"status": "invalid", "cost_usd": "0"}]
+    (out / "usage.json").write_text(json.dumps(rows))
+
+
+def test_report_checks_a_saved_grade_without_a_container_or_model(
+    containers, tmp_path, monkeypatch, capsys
+):
+    saved_attempt(tmp_path)
+    path = tmp_path / "task.json"
+    path.write_text(TASK.model_dump_json())
+    monkeypatch.setattr("sys.argv", ["attempt", "report", str(path), "--out", str(tmp_path)])
+    monkeypatch.setattr(attempt, "Gateway", lambda *a: pytest.fail("model"))
+    assert attempt.main() == 0
+    assert len(containers.opened) == 2
+    text = capsys.readouterr().out
+    assert "fixed" in text and "1/1 targets" in text and "1/1 regression" in text
+    assert "1 invalid" in text and "$0" in text
+    assert "SECRET" not in text
+
+
+def test_report_distinguishes_a_failed_grade_from_an_unverified_charge(containers, tmp_path):
+    containers.answers["tests"] = PASSED.replace("PASSED t.py::new", "FAILED t.py::new")
+    saved_attempt(tmp_path)
+    (tmp_path / "usage.json").write_text('[{"status":"uncertain","cost_usd":"0"}]')
+    text = attempt.report(TASK, tmp_path)
+    assert "not fixed" in text and "0/1 targets" in text
+    assert "unverified" in text and "$0" not in text
+
+
+@pytest.mark.parametrize("file", ["change.diff", "after.log", "result.json", "usage.json"])
+def test_report_rejects_inconsistent_or_missing_artifacts(containers, tmp_path, file):
+    saved_attempt(tmp_path)
+    if file == "usage.json":
+        (tmp_path / file).unlink()
+    elif file == "result.json":
+        record = json.loads((tmp_path / file).read_text())
+        (tmp_path / file).write_text(json.dumps(record | {"verdict": "not fixed"}))
+    else:
+        (tmp_path / file).write_text("replaced")
+    with pytest.raises(Refused):
+        attempt.report(TASK, tmp_path)
+
+
+def test_report_rejects_a_different_issue_even_if_the_test_list_matches(containers, tmp_path):
+    saved_attempt(tmp_path)
+    with pytest.raises(Refused):
+        attempt.report(TASK.model_copy(update={"issue": "other"}), tmp_path)
+
+
 def header(path, content="+x = 1\n"):
     return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1 @@\n{content}"
 
