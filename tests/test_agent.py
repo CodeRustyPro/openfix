@@ -5,7 +5,7 @@ import pytest
 from openfix.agent import run_agent
 from openfix.container import Completed
 from openfix.domain import Refused
-from openfix.model import ModelError
+from openfix.model import ModelError, ToolCall
 
 STATUS = "Look first.\n```bash\ngit status\n```"
 
@@ -60,6 +60,19 @@ def test_invalid_reply_gets_a_correction_without_running_a_partial_command(reply
     assert "bash" in correction["content"] and "DONE" in correction["content"]
 
 
+def test_multiple_blocks_get_a_single_multiline_example_and_no_partial_execution():
+    reply = "\n".join(f"```bash\n{cmd}\n```" for cmd in ("one", "two", "three"))
+    corrected = "```bash\none\ntwo\nthree\n```"
+    model = Mock(side_effect=[reply, corrected, "DONE"])
+    box = Mock(return_value=Completed(0, False, "", 1))
+    run_agent(model, box, "issue")
+    box.assert_called_once_with("one\ntwo\nthree")
+    feedback = model.call_args_list[1].args[0][-1]["content"]
+    assert "No command ran" in feedback and "3 blocks" in feedback
+    assert feedback.count("```") == 2
+    assert len(feedback.split("```bash\n")[1].split("\n```")[0].splitlines()) > 1
+
+
 @pytest.mark.parametrize("reply", [STATUS, "no command"])
 def test_each_reply_counts_toward_the_turn_limit(reply):
     model = Mock(return_value=reply)
@@ -69,6 +82,27 @@ def test_each_reply_counts_toward_the_turn_limit(reply):
     assert model.call_count == 30
     assert box.call_count == (29 if reply == STATUS else 0)
     assert "DONE" in model.call_args.args[0][-1]["content"]
+
+
+def test_tools_preserve_multiline_scripts_and_keep_the_last_reply_for_finish():
+    script = "cat <<'END'\n```bash\nnot a command\n```\nEND"
+    model = Mock(
+        side_effect=[ToolCall(str(i), script) for i in range(29)] + [ToolCall("last", "edit")]
+    )
+    box = Mock(return_value=Completed(0, False, "ok", 1))
+    with pytest.raises(Refused, match="30"):
+        run_agent(model, box, "issue", tools=True)
+    assert [call.args[0] for call in box.call_args_list] == [script] * 29
+    result = model.call_args.args[0][-1]
+    assert result["role"] == "tool" and result["tool_call_id"] == "28"
+    assert "Call finish" in result["content"]
+
+
+def test_text_cannot_supply_a_command_in_tool_mode():
+    box = Mock()
+    with pytest.raises(Refused):
+        run_agent(lambda _: STATUS, box, "example", tools=True)
+    box.assert_not_called()
 
 
 def test_reports_timeout_and_supervisor_truncation_even_for_short_output():

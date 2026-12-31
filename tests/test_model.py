@@ -282,9 +282,25 @@ def test_free_chat_refuses_unlisted_names_before_http():
         FreeChat("nvidia/nemotron-3.5-super-vl")
 
 
-def kilo_reply():
-    reply = response_json("DONE")
-    reply["choices"][0]["message"]["reasoning"] = "private"
+def kilo_reply(name="finish", arguments="{}"):
+    reply = response_json()
+    reply["choices"] = [
+        {
+            "finish_reason": "tool_calls",
+            "message": {
+                "role": "assistant",
+                "content": None,
+                "reasoning": "private",
+                "tool_calls": [
+                    {
+                        "id": "op-1",
+                        "type": "function",
+                        "function": {"name": name, "arguments": arguments},
+                    }
+                ],
+            },
+        }
+    ]
     reply["model"] = FREE_MODEL
     reply["usage"] = {
         "prompt_tokens": 24,
@@ -321,15 +337,15 @@ def test_kilo_anonymous_chat_records_tokens_at_zero_budget(tmp_path, monkeypatch
         assert body["stream"] is False and "models" not in body
         assert body["messages"][:2] == CHAT
         assert body["reasoning"] == {"enabled": False}
+        assert body["tool_choice"] == "required" and body["parallel_tool_calls"] is False
+        assert {tool["function"]["name"] for tool in body["tools"]} == {"bash", "finish"}
         assert gw.usage()[-1]["status"] == "reserved"
         return httpx.Response(200, json=kilo_reply())
 
     gw = kilo_gateway(tmp_path, handle)
     answer = gw.chat(CHAT)
-    assert answer == "DONE"
-    assert (
-        gw.chat([*CHAT, {"role": "assistant", "content": answer, "reasoning": "private"}]) == answer
-    )
+    assert answer.id == "op-1" and answer.command is None
+    assert gw.chat([*CHAT, {"role": "user", "content": "more", "reasoning": "private"}]) == answer
     first, second = gw.usage()
     assert first["provider"] == "kilo" and first["model"] == FREE_MODEL
     assert first["max_input_tokens"] == 1_000_000 and first["max_output_tokens"] == 8192
@@ -376,6 +392,49 @@ def test_kilo_rejects_unverified_usage(tmp_path, changes):
     assert gw.usage()[0]["status"] == "uncertain"
 
 
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        ("read_file", "{}"),
+        ("finish", '{"command":"echo partial"}'),
+        ("bash", "{}"),
+        ("bash", '{"command":" " }'),
+        ("bash", '{"command":"echo x","extra":1}'),
+        ("bash", '{"command":"echo x","command":"echo y"}'),
+        ("bash", '{"command":'),
+        ("bash", '{"command":42}'),
+        ("bash", '{"command":"echo \\u0000"}'),
+    ],
+)
+def test_free_chat_never_returns_a_command_from_bad_arguments(tmp_path, name, arguments):
+    payload = kilo_reply(name, arguments)
+    gw = kilo_gateway(tmp_path, lambda _: httpx.Response(200, json=payload))
+    with pytest.raises(ModelError):
+        gw.chat(CHAT)
+    assert gw.usage()[0]["status"] == "invalid"
+
+
+@pytest.mark.parametrize("problem", ["truncated", "multiple", "no id", "refusal", "text"])
+def test_free_chat_needs_one_complete_tool_call(tmp_path, problem):
+    payload = kilo_reply("bash", '{"command":"echo hi"}')
+    choice = payload["choices"][0]
+    msg = choice["message"]
+    if problem == "truncated":
+        choice["finish_reason"] = "length"
+    if problem == "multiple":
+        msg["tool_calls"] *= 2
+    if problem == "no id":
+        del msg["tool_calls"][0]["id"]
+    if problem == "refusal":
+        msg["refusal"] = "no"
+    if problem == "text":
+        payload["choices"] = response_json("DONE")["choices"]
+    gw = kilo_gateway(tmp_path, lambda _: httpx.Response(200, json=payload))
+    with pytest.raises(ModelError):
+        gw.chat(CHAT)
+    assert gw.usage()[0]["status"] == "invalid"
+
+
 def test_kilo_rejects_malformed_response_without_retrying(tmp_path):
     responses = iter([httpx.Response(200, content=b"{")])
     gw = kilo_gateway(tmp_path, lambda _: next(responses))
@@ -395,7 +454,7 @@ def test_kilo_retries_transient_errors_under_one_reservation(tmp_path, monkeypat
         ]
     )
     gw = kilo_gateway(tmp_path, lambda _: next(responses))
-    assert gw.chat(CHAT) == "DONE"
+    assert gw.chat(CHAT).command is None
     assert delays == [6, 2]
     assert [row["status"] for row in gw.usage()] == ["ok"]
 

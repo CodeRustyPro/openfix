@@ -236,12 +236,31 @@ def test_solve_cli_runs_the_loop_through_the_budgeted_chat_adapter(
                 if mode == "super"
                 else "nvidia/nemotron-3.5-lightning:free"
             )
-        message = {"role": "assistant", "content": next(replies)}
+            assert "```" not in body["messages"][0]["content"]
+            editing = len(requests) == 1
+            action = (
+                {"name": "bash", "arguments": '{"command":"git status"}'}
+                if editing
+                else {"name": "finish", "arguments": "{}"}
+            )
+            call = {"type": "function", "id": f"tool-{len(requests)}", "function": action}
+            choice = {
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "reasoning": "private",
+                    "tool_calls": [call],
+                },
+            }
+        else:
+            message = {"role": "assistant", "content": next(replies)}
+            choice = {"finish_reason": "stop", "message": message}
         return httpx.Response(
             200,
             json={
                 "model": body["model"],
-                "choices": [{"finish_reason": "stop", "message": message}],
+                "choices": [choice],
                 "usage": {
                     "prompt_tokens": 100,
                     "prompt_cache_hit_tokens": 0,
@@ -274,7 +293,15 @@ def test_solve_cli_runs_the_loop_through_the_budgeted_chat_adapter(
     assert (("bash", "-c", "git status"), "") in containers.opened[0].calls
     assert requests[0][-1]["content"] == TASK.issue and "SECRET" not in json.dumps(requests)
     assert "exit 0" in requests[1][-1]["content"]
-    assert json.loads((out / "history.json").read_text())[-1]["content"] == "DONE"
+    history = json.loads((out / "history.json").read_text())
+    if mode != "--allow-paid":
+        assert history[:-1] == requests[1]
+        assert history[2]["tool_calls"][0]["id"] == history[3]["tool_call_id"] == "tool-1"
+        assert history[3]["role"] == "tool"
+        assert history[4]["tool_calls"][0]["function"]["name"] == "finish"
+        assert "private" not in json.dumps(history)
+    else:
+        assert history[-1]["content"] == "DONE"
     usage = json.loads((out / "usage.json").read_text())
     assert [row["status"] for row in usage] == ["ok", "ok"]
     if mode != "--allow-paid":

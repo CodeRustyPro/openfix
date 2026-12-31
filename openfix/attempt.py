@@ -7,15 +7,16 @@ import re
 import sys
 from collections.abc import Callable
 from decimal import Decimal
+from functools import partial
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
-from .agent import Box, Model, run_agent
+from .agent import Box, Model, assistant_message, run_agent
 from .audit import atomic
 from .container import Container
 from .domain import Refused, digest, encode, sha
 from .known_fix import Task, check_image, problems, run_tests, statuses, test_files
-from .model import FREE_MODELS, DeepSeek, FreeChat, Gateway, ModelError
+from .model import FREE_MODELS, DeepSeek, FreeChat, Gateway, Message, ModelError, ToolCall
 
 # A killed command can leave a lock behind. New files count as part of the change.
 DIFF = """rm -f .git/index.lock
@@ -37,14 +38,14 @@ def solve(
 ) -> str | None:
     """Save the conversation and the diff, even if the agent stops early. Return why it stopped."""
 
-    def save(messages: list[dict[str, str]]) -> None:
+    def save(messages: list[Message]) -> None:
         text = json.dumps(messages, indent=2, ensure_ascii=False)
         atomic(out / "history.json", text.encode(errors="replace"))
 
-    def chat(messages: list[dict[str, str]]) -> str:
+    def chat(messages: list[Message]) -> str | ToolCall:
         save(messages)
         reply = gateway.chat(messages)
-        save([*messages, {"role": "assistant", "content": reply}])
+        save([*messages, assistant_message(reply)])
         return reply
 
     stopped = None
@@ -143,7 +144,8 @@ def main() -> int:
         raise Refused("Choose --free for public tasks or --allow-paid for paid DeepSeek calls.")
     args.ledger.parent.mkdir(parents=True, exist_ok=True)
     gateway = Gateway(provider, args.ledger, uuid4().hex, budget)
-    stopped = solve(args.supervisor, args.image, task, gateway, run_agent, args.out)
+    runner = partial(run_agent, tools=bool(args.free))
+    stopped = solve(args.supervisor, args.image, task, gateway, runner, args.out)
     cost = sum(Decimal(call["cost_usd"]) for call in gateway.usage())
     print((args.out / "change.diff").read_text(errors="replace") or "The agent changed nothing.")
     print(f"{len(gateway.usage())} model calls, ${cost}. Stopped early: {stopped or 'no'}")

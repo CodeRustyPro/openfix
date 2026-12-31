@@ -4,14 +4,17 @@ from collections.abc import Callable
 
 from .container import Completed
 from .domain import Refused
+from .model import Message, ToolCall
 
-type Model = Callable[[list[dict[str, str]]], str]
+type Model = Callable[[list[Message]], str | ToolCall]
 type Box = Callable[[str], Completed]
 
 _TURNS = 30
-_FORMAT = """Send one bash block, optionally preceded by a brief explanation, like this:
+_FORMAT = """Combine independent commands in one block, with one line per command.
+Send exactly one bash block or DONE.
 ```bash
 git status
+ls -la
 ```
 End your reply after the closing fence and wait for the actual output.
 When finished, reply with DONE alone."""
@@ -22,7 +25,16 @@ Make the smallest source change that fixes the cause. Rerun the reproduction and
 Review git diff and git status. Do not change tests or configuration, commit, or use the network.
 Each command starts in a fresh shell at the repository root. File changes persist.
 Use git grep to find code. Look for .venv/bin/python in the project before running Python.
-You have {_TURNS} replies. Reserve the last one for DONE. {_FORMAT}"""
+You have {_TURNS} replies. Reserve the last one to finish. Aim to reproduce by turn 10,
+edit by turn 20 and use the remaining turns to verify your change."""
+_TOOL_FORMAT = """Use one tool per reply. Combine related commands in a single bash script.
+Call finish when done."""
+
+
+def assistant_message(reply: str | ToolCall) -> Message:
+    if isinstance(reply, ToolCall):
+        return reply.message()
+    return {"role": "assistant", "content": reply}
 
 
 def _command(text: str) -> str | None:
@@ -55,21 +67,37 @@ def _observation(done: Completed) -> str:
     return f"{status}\n{output}"
 
 
-def run_agent(model: Model, box: Box, issue: str) -> None:
-    messages = [{"role": "system", "content": _PROMPT}, {"role": "user", "content": issue}]
+def run_agent(model: Model, box: Box, issue: str, *, tools: bool = False) -> None:
+    prompt = _PROMPT + "\n" + (_TOOL_FORMAT if tools else _FORMAT)
+    messages: list[Message] = [
+        {"role": "system", "content": prompt},
+        {"role": "user", "content": issue},
+    ]
+    finish = "Call finish" if tools else "Send DONE"
     for remaining in reversed(range(_TURNS)):
         reply = model(messages)
-        text = reply.strip()
-        if text == "DONE":
-            return
+        if isinstance(reply, ToolCall):
+            if reply.command is None:
+                return
+            command = reply.command
+            result: Message = {"role": "tool", "tool_call_id": reply.id}
+        else:
+            if tools:
+                raise Refused("Expected a tool call")
+            text = reply.strip()
+            if text == "DONE":
+                return
+            command = _command(text)
+            result = {"role": "user"}
         if not remaining:
             break
-        command = _command(text)
-        feedback = _observation(box(command)) if command else _FORMAT
-        limit = "Last reply. Send DONE." if remaining == 1 else f"{remaining} turns left."
-        messages = [
-            *messages,
-            {"role": "assistant", "content": reply},
-            {"role": "user", "content": f"{limit} {feedback}"},
-        ]
-    raise Refused(f"The agent used all {_TURNS} replies without sending DONE")
+        if command:
+            feedback = _observation(box(command))
+        else:
+            blocks = str(reply).count("```") // 2
+            reason = f" You sent {blocks} blocks." if blocks > 1 else ""
+            feedback = f"No command ran.{reason} {_FORMAT}"
+        limit = f"Last reply. {finish}." if remaining == 1 else f"{remaining} turns left."
+        result["content"] = f"{limit} {feedback}"
+        messages = [*messages, assistant_message(reply), result]
+    raise Refused(f"The agent used all {_TURNS} replies without finishing")

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 import httpx
 from pydantic import AliasPath, BaseModel, ConfigDict, Field, JsonValue, SecretStr
@@ -74,9 +74,27 @@ def _json(data: str | bytes) -> dict:
     return obj
 
 
+type Message = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: str
+    command: str | None  # None is the finish tool.
+
+    def message(self) -> Message:
+        function = (
+            {"name": "finish", "arguments": "{}"}
+            if self.command is None
+            else {"name": "bash", "arguments": json.dumps({"command": self.command})}
+        )
+        call = {"type": "function", "id": self.id, "function": function}
+        return {"role": "assistant", "content": None, "tool_calls": [call]}
+
+
 @dataclass(frozen=True)
 class Reply:
-    content: str | None
+    content: str | ToolCall | None
     usage: Usage
 
 
@@ -272,6 +290,62 @@ FREE_MODELS = {
 }
 
 
+def _tool(name: str, description: str, properties: dict) -> dict:
+    parameters = {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+    return {
+        "type": "function",
+        "function": {"name": name, "description": description, "parameters": parameters},
+    }
+
+
+_TOOLS = [
+    _tool(
+        "bash",
+        "Run one Bash script in the repository and return its output.",
+        {"command": {"type": "string", "description": "Complete script, possibly multiline."}},
+    ),
+    _tool("finish", "Finish the task once you have verified your patch.", {}),
+]
+
+
+def _tool_call(choices: object) -> ToolCall | None:
+    match choices:
+        case [{"finish_reason": "tool_calls", "message": {"role": "assistant"} as message}]:
+            if any(message.get(k) for k in ("refusal", "server_tool_calls", "function_call")):
+                return None
+        case _:
+            return None
+    match message.get("tool_calls"):
+        case [
+            {
+                "type": "function",
+                "id": str(call_id),
+                "function": {"name": str(name), "arguments": str(raw)},
+            }
+        ] if call_id.strip():
+            try:
+                args = _json(raw)
+            except (ValueError, RecursionError):
+                return None
+            if name == "finish" and not args:
+                return ToolCall(call_id, None)
+            command = args.get("command")
+            if (
+                name == "bash"
+                and len(args) == 1
+                and isinstance(command, str)
+                and command.strip()
+                and "\0" not in command
+            ):
+                return ToolCall(call_id, command)
+    return None
+
+
 class FreeChat:
     """Anonymous Kilo trials only. No credentials or metered provider fallback."""
 
@@ -281,14 +355,19 @@ class FreeChat:
         self.chat_quote = Quote("kilo", FREE_MODELS[name], 1_000_000, _CHAT_LIMIT, 0)
         self._transport = transport
 
-    def chat(self, messages: list[dict[str, str]]) -> Reply:
+    def chat(self, messages: list[Message]) -> Reply:
         quote = self.chat_quote
+        fields = ("role", "content", "tool_calls", "tool_call_id")
         payload = {
             "model": quote.model,
-            "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
+            "messages": [{k: m[k] for k in fields if k in m} for m in messages],
+            "tools": _TOOLS,
+            "tool_choice": "required",
+            "parallel_tool_calls": False,
             "max_tokens": quote.max_output_tokens,
             "reasoning": {"enabled": False},
-            "temperature": 0.2,
+            "temperature": 1.0,
+            "top_p": 0.95,
             "stream": False,
         }
         with httpx.Client(
@@ -311,7 +390,7 @@ class FreeChat:
         if obj.get("model") != quote.model:
             raise ValueError("Unexpected model")
         usage = _FreeUsage.model_validate(obj.get("usage"))
-        return Reply(_content(obj.get("choices")), usage.receipt(quote))
+        return Reply(_tool_call(obj.get("choices")), usage.receipt(quote))
 
 
 class Gateway:
@@ -333,17 +412,18 @@ class Gateway:
     def repair(self, view: dict) -> Repair:
         return self._ask("repair", view, Repair)
 
-    def chat(self, messages: list[dict[str, str]]) -> str:
-        """Return the reply as text. An empty reply, or one cut off at the limit, is an error."""
+    def chat(self, messages: list[Message]) -> str | ToolCall:
+        """Accept a complete text reply or one validated tool call."""
         provider = self._provider
         if not isinstance(provider, (DeepSeek, FreeChat)):
             raise ModelError("This provider cannot chat")
         call_id, reply = self._call("chat", provider.chat_quote, lambda: provider.chat(messages))
-        text = reply.content or ""
-        self._ledger.finish(call_id, "ok" if text.strip() else "invalid", reply.usage)
-        if not text.strip():
-            raise ModelError("The model reply was empty or incomplete")
-        return text
+        answer = reply.content
+        if answer is None or (isinstance(answer, str) and not answer.strip()):
+            self._ledger.finish(call_id, "invalid", reply.usage)
+            raise ModelError("The model reply was empty, invalid or incomplete")
+        self._ledger.finish(call_id, "ok", reply.usage)
+        return answer
 
     def usage(self) -> list[dict]:
         return usage_for(self._ledger.db, self._ledger.run_id)
@@ -377,7 +457,9 @@ class Gateway:
         )
         status = "invalid"
         try:
-            obj = _json(reply.content or "")
+            if not isinstance(reply.content, str):
+                raise ValueError("Expected a JSON proposal")
+            obj = _json(reply.content)
             if len(obj) == 1 and obj.get("decline") is True:
                 status = "declined"
                 raise Declined("Model declined this task")
